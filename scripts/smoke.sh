@@ -42,6 +42,7 @@ require() {
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT HUP INT TERM
 BIN="$(cd "$(dirname "$ATTRIBUTED_BIN")" && pwd)/$(basename "$ATTRIBUTED_BIN")"
+ACTION_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../action" && pwd)"
 
 step "version"
 require "version" "$("$BIN" version)" "git-attributed"
@@ -332,6 +333,96 @@ fi
 if git show-ref --verify --quiet refs/worktree/attributed/remote-notes; then
   fail "fetched notes ref left behind after the rewrite"
 fi
+
+# forge_merge_case merges a two-commit pull request on a "forge" the way
+# GitHub does for <method> (squash, rebase, or merge): in a clone with no
+# hooks, so the forge's commits get no notes. It then runs the GitHub
+# Action's reconstruct script in a fresh CI clone. A teammate pushes notes
+# while that script runs, so its first push is rejected and it must merge.
+forge_merge_case() {
+  local method="$1" dir="$WORK/forge-$1"
+  local remote="$dir/remote.git" dev="$dir/dev" server="$dir/server" ci="$dir/ci" shim="$dir/shim"
+  mkdir -p "$dir" "$shim"
+  git init -q --bare -b main "$remote" || fail "$method: bare remote"
+  git --git-dir="$remote" config receive.autogc false
+
+  git clone -q --no-local --template= "$remote" "$dev" 2>/dev/null || fail "$method: clone dev"
+  git -C "$dev" config user.name "Dev"
+  git -C "$dev" config user.email "dev@example.invalid"
+  (cd "$dev" && "$BIN" install-hooks --agent none --git >/dev/null) || fail "$method: dev hooks"
+  printf 'human base\n' >"$dev/app.txt"
+  git -C "$dev" add app.txt
+  git -C "$dev" commit -qm base || fail "$method: base commit"
+  git -C "$dev" push -q origin main || fail "$method: push base"
+  git -C "$dev" switch -q -c feature
+  local line
+  for line in "ai one" "ai two"; do
+    printf '%s\n' "$line" >>"$dev/app.txt"
+    (cd "$dev" && printf '%s' '{"transcript_path":"","session_id":"forge","tool_name":"Edit","tool_input":{"file_path":"app.txt"},"model":"forge-model"}' |
+      "$BIN" checkpoint claude --type ai --hook-input stdin >/dev/null) || fail "$method: checkpoint"
+    git -C "$dev" commit -qam "$line" || fail "$method: feature commit"
+  done
+  git -C "$dev" push -q origin feature || fail "$method: push feature"
+  local source
+  source="$(git -C "$dev" rev-parse HEAD)"
+  git --git-dir="$remote" update-ref refs/pull/1/head "$source"
+
+  git clone -q --no-local --template= "$remote" "$server" 2>/dev/null || fail "$method: clone server"
+  git -C "$server" config user.name "Forge"
+  git -C "$server" config user.email "forge@example.invalid"
+  case "$method" in
+  squash)
+    git -C "$server" merge -q --squash origin/feature >/dev/null || fail "squash merge"
+    git -C "$server" commit -qm "feature (#1)" || fail "squash commit"
+    ;;
+  rebase)
+    git -C "$server" switch -q -c rebased origin/feature
+    git -C "$server" rebase -q --force-rebase main || fail "forge rebase"
+    git -C "$server" switch -q main
+    git -C "$server" merge -q --ff-only rebased || fail "rebase fast-forward"
+    ;;
+  merge)
+    git -C "$server" merge -q --no-ff -m "Merge pull request #1" origin/feature || fail "merge commit"
+    ;;
+  esac
+  git -C "$server" push -q origin main || fail "$method: forge push"
+  local target
+  target="$(git -C "$server" rev-parse HEAD)"
+
+  # The shim runs a teammate's notes push right after forge-merge, before
+  # the script pushes.
+  printf '#!/bin/sh\n"%s" "$@" || exit $?\n[ "$1" = forge-merge ] && git -C "%s" push -q origin HEAD:refs/heads/race >/dev/null 2>&1\nexit 0\n' \
+    "$BIN" "$dev" >"$shim/git-attributed"
+  chmod +x "$shim/git-attributed"
+  git -C "$dev" switch -q -c race main
+  printf 'race\n' >"$dev/race.txt"
+  git -C "$dev" add race.txt
+  git -C "$dev" commit -qm race || fail "$method: race commit"
+
+  git clone -q --no-local --template= "$remote" "$ci" 2>/dev/null || fail "$method: clone ci"
+  git -C "$ci" checkout -q "$target"
+  local out
+  out="$(cd "$ci" && PATH="$shim:$PATH" ATTRIBUTED_SOURCE="$source" ATTRIBUTED_TARGET="$target" \
+    ATTRIBUTED_PR_NUMBER=1 ATTRIBUTED_REMOTE_URL="$remote" bash "$ACTION_DIR/reconstruct.sh" 2>&1)" ||
+    fail "$method: reconstruct script: $out"
+  require "$method: mode" "$out" "$method merge: wrote"
+  require "$method: pushed" "$out" "pushed refs/notes/attributed"
+  require "$method: merged the teammate's notes" "$out" "merged remote attribution notes"
+
+  local note
+  note="$(git --git-dir="$remote" notes --ref=attributed show "$target" 2>/dev/null)" || fail "$method: no note on the forge commit"
+  require "$method: ai lines" "$note" '"author":"ai","agent":"claude","model":"forge-model"'
+  require "$method: race note kept" "$(git --git-dir="$remote" notes --ref=attributed list)" "$(git -C "$dev" rev-parse race)"
+  out="$(cd "$ci" && PATH="$shim:$PATH" ATTRIBUTED_SOURCE="$source" ATTRIBUTED_TARGET="$target" \
+    ATTRIBUTED_PR_NUMBER=1 ATTRIBUTED_REMOTE_URL="$remote" bash "$ACTION_DIR/reconstruct.sh" 2>&1)" ||
+    fail "$method: reconstruct rerun: $out"
+  require "$method: rerun is a no-op" "$out" "no new notes to push"
+}
+
+for method in squash rebase merge; do
+  step "the GitHub Action script writes notes after a forge's $method"
+  forge_merge_case "$method"
+done
 
 step "uninstall removes managed hooks only"
 "$BIN" uninstall --git >/dev/null || fail "uninstall"

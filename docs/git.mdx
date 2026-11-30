@@ -37,6 +37,57 @@ Setup adds a marked block to each Git hook below. Your own code in the same hook
 
 Agent hooks go in each agent's own hook file, listed in [Setup](/setup#agent-requirements). Attributed adds its entries beside any hooks already there and removes only those entries. It owns `.github/hooks/git-attributed.json` alone, so uninstall deletes that file.
 
+## Merges on GitHub
+
+GitHub creates squash commits, rebased commits, and merge commits on its own servers, where no hooks run, so those commits get no note. The Attributed GitHub Action writes them. After a pull request merges, it reprojects the notes your clones pushed for the pull request's commits onto the commits GitHub created, then pushes `refs/notes/attributed`.
+
+```yaml .github/workflows/attribution.yml
+name: Attribution
+on:
+  pull_request:
+    types: [closed]
+permissions:
+  contents: write
+concurrency:
+  group: attributed-notes
+  cancel-in-progress: false
+jobs:
+  notes:
+    if: github.event.pull_request.merged
+    runs-on: ubuntu-latest
+    steps:
+      - uses: amichne/attributed@v0.3.0
+```
+
+The action first ships in v0.3.0. Each run:
+
+- Downloads the git-attributed release that matches the action version. It checks the archive against `checksums.txt` and verifies its build provenance attestation before running it.
+- Tells a squash merge from a rebase merge by patch ID, and handles a merge commit like a squash. Lines that no pull request note explains are `untracked`.
+- Pushes only `refs/notes/attributed`. If someone else pushed notes in the meantime, it merges them the way the `pre-push` hook does and retries. A conflicting note stops the run and changes nothing.
+- Skips pull requests that closed without merging, and pull requests from forks, whose notes never reach this repository.
+
+The pull request's own notes must be on GitHub, which the `pre-push` hook handles unless you installed with `--local-notes`.
+
+| Input | Default | Effect |
+| --- | --- | --- |
+| `version` | The release the action shipped with | git-attributed release tag to run |
+| `token` | `github.token` | Token for fetching and pushing notes; needs `contents: write` |
+| `mode` | `auto` | `squash` or `rebase` to skip detection |
+| `verify-attestation` | `true` | `false` skips the attestation check; the checksum is always checked |
+
+After you pull a merged pull request, fetch the new notes before your next commit. Otherwise that commit marks the lines it inherits from the merge as `untracked`:
+
+```bash
+git fetch origin refs/notes/attributed:refs/notes/attributed
+```
+
+To do the same work by hand, for example for a merge that happened before you added the workflow, run `forge-merge` in a clone that has the pull request's commits and notes, then push the notes:
+
+```bash
+git attributed forge-merge --source <pull request head> --target <merge result>
+git push origin refs/notes/attributed
+```
+
 ## Use plain Git
 
 Read a commit's note:

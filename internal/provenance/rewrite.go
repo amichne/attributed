@@ -121,12 +121,52 @@ func applyRewriteMapping(repo *gitcmd.Repo, mapping rewrite.Mapping) (RewriteRes
 	if err != nil {
 		return RewriteResult{}, err
 	}
-	originalState := state
+	completed := make(map[string]bool)
+	blocked := make(map[string]bool)
+	result, err := reprojectNotes(repo, mapping, completed, blocked)
+	if err != nil {
+		return RewriteResult{}, err
+	}
+	return remapRewriteState(repo, mapping, dataStore, state, result, completed, blocked)
+}
+
+// ReprojectNotes writes the note of each new commit in pairs from the notes
+// of its old commits, as a rebase would, and changes nothing else. Unlike a
+// rewrite hook, it leaves the worktree's state and checkpoints alone, so it
+// is safe for commits that a forge created outside this worktree.
+func ReprojectNotes(repo *gitcmd.Repo, pairs []rewrite.Pair) (RewriteResult, error) {
+	if repo == nil {
+		return RewriteResult{}, errors.New("rewrite repository is nil")
+	}
+	objectIDLength, err := repo.ObjectIDLength()
+	if err != nil {
+		return RewriteResult{}, err
+	}
+	mapping, err := rewrite.NewMappingForLength(pairs, objectIDLength)
+	if err != nil {
+		return RewriteResult{}, err
+	}
+	commonLock, err := lock.Acquire(filepath.Join(repo.CommonDir, "attributed", "notes.lock"), lockTimeout)
+	if err != nil {
+		return RewriteResult{}, err
+	}
+	defer commonLock.Release()
+	return reprojectNotes(repo, mapping, map[string]bool{}, map[string]bool{})
+}
+
+// reprojectNotes writes reprojected notes for the new commits of mapping. It
+// marks in completed each new commit that received a note and in blocked
+// each one that kept a different existing note. The caller holds the common
+// notes lock.
+func reprojectNotes(
+	repo *gitcmd.Repo,
+	mapping rewrite.Mapping,
+	completed, blocked map[string]bool,
+) (RewriteResult, error) {
+	var err error
 	result := RewriteResult{Mapped: len(mapping.Pairs)}
 	sources := make(map[string]map[string][]engine.Snapshot)
 	sessions := make(map[string]map[string]model.NoteSession)
-	blocked := make(map[string]bool)
-	completed := make(map[string]bool)
 	incomplete := make(map[string]bool)
 	noteCache := make(map[string]struct {
 		note  model.Note
@@ -333,7 +373,21 @@ func applyRewriteMapping(repo *gitcmd.Repo, mapping rewrite.Mapping) (RewriteRes
 		result.Written++
 		completed[commit] = true
 	}
+	return result, nil
+}
 
+// remapRewriteState moves the annotation boundary, pending base, and
+// checkpoint bases of this worktree through mapping. The caller holds the
+// common notes lock and the worktree lock.
+func remapRewriteState(
+	repo *gitcmd.Repo,
+	mapping rewrite.Mapping,
+	dataStore store.Store,
+	state model.State,
+	result RewriteResult,
+	completed, blocked map[string]bool,
+) (RewriteResult, error) {
+	originalState := state
 	originalBoundary := state.LastAnnotatedCommit
 	originalPendingBase := state.Pending.BaseCommit
 	blockedBoundary := false

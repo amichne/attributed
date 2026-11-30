@@ -27,7 +27,7 @@ Attribution comes from what the agent reported at edit time. Nothing is inferred
 | Line-level attribution | Every line is human, AI with agent and model, or AI edited by a person |
 | Per-session metrics | Lines each agent session added, deleted, kept, and had overwritten |
 | Verifiable | Each note names the blob it describes; `git attributed verify` checks notes against commits |
-| Follows history | Attribution survives amend, rebase, reset, and stash |
+| Follows history | Attribution survives amend, rebase, reset, stash, and GitHub's squash and rebase merges |
 | Plain Git | Notes live in `refs/notes/attributed`. No service, daemon, or network traffic of its own |
 | Never blocks work | Commits land and agents keep working when annotation fails or the binary is missing |
 
@@ -52,6 +52,24 @@ git attributed setup
 Setup selects every agent and the Git hooks, lets you adjust the selection, and confirms before writing. In CI or with `--yes` it installs without prompting. Then work with your agent, commit, and run `git attributed blame <file>`.
 
 Notes are pushed with your commits. Add `--local-notes` to keep them on your machine.
+
+If GitHub merges your pull requests with squash or rebase, add the GitHub Action so the commits GitHub creates get notes too:
+
+```yaml
+on:
+  pull_request:
+    types: [closed]
+permissions:
+  contents: write
+jobs:
+  notes:
+    if: github.event.pull_request.merged
+    runs-on: ubuntu-latest
+    steps:
+      - uses: amichne/attributed@v0.3.0
+```
+
+[Merges on GitHub](https://attributed.michne.com/git#merges-on-github) covers what it checks and its inputs.
 
 ## Development
 

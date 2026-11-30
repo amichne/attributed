@@ -13,6 +13,10 @@
         {
           "type": "generic",
           "path": "integrations/Integrations.pkl"
+        },
+        {
+          "type": "generic",
+          "path": "action.yml"
         }
       ],
       "bump-minor-pre-major": true

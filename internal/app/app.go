@@ -158,6 +158,12 @@ func commands() []*command {
 			run: runImport,
 		},
 		{
+			name:  "forge-merge",
+			short: "write notes for commits a forge merge created",
+			usage: forgeMergeUsage,
+			run:   runForgeMerge,
+		},
+		{
 			name:  "setup",
 			short: "choose and install agent and Git hooks",
 			usage: "Usage: git-attributed setup [--agent AGENTS] [--git=false] [--local-notes] [--user|--project] [--yes]\n\n" +

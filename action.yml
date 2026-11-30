@@ -1,0 +1,89 @@
+name: git-attributed forge merge attribution
+description: >-
+  Writes line-level attribution notes for the commits GitHub creates when it
+  squash-, rebase-, or merge-merges a pull request, and pushes them to
+  refs/notes/attributed.
+author: Austin Michne
+branding:
+  icon: git-commit
+  color: green
+
+inputs:
+  version:
+    description: >-
+      git-attributed release tag to run, such as v0.3.0. Defaults to the
+      release this action version shipped with.
+    default: v0.2.0 # x-release-please-version
+  token:
+    description: >-
+      Token for fetching and pushing notes. Defaults to github.token, which
+      needs contents: write.
+    default: ""
+  mode:
+    description: >-
+      auto, squash, or rebase. auto tells them apart by patch ID; a merge
+      commit is always handled as one.
+    default: auto
+  verify-attestation:
+    description: >-
+      Verify the release archive's build provenance attestation with gh
+      before running it. The checksum is always verified.
+    default: "true"
+
+runs:
+  using: composite
+  steps:
+    - name: Check the event
+      id: event
+      shell: bash
+      env:
+        EVENT_NAME: ${{ github.event_name }}
+        MERGED: ${{ github.event.pull_request.merged }}
+        HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        BASE_REPO: ${{ github.repository }}
+      run: |
+        set -euo pipefail
+        if [ "$EVENT_NAME" != pull_request ] && [ "$EVENT_NAME" != pull_request_target ]; then
+          echo "::error::git-attributed: run this action on pull_request closed events"
+          exit 1
+        fi
+        if [ "$MERGED" != true ]; then
+          echo "::notice::git-attributed: the pull request was closed without merging"
+          echo "run=false" >>"$GITHUB_OUTPUT"
+        elif [ "$HEAD_REPO" != "$BASE_REPO" ]; then
+          echo "::notice::git-attributed: pull requests from forks carry no notes in this repository"
+          echo "run=false" >>"$GITHUB_OUTPUT"
+        else
+          echo "run=true" >>"$GITHUB_OUTPUT"
+        fi
+
+    - name: Check out the merge result
+      if: steps.event.outputs.run == 'true'
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        ref: ${{ github.event.pull_request.merge_commit_sha }}
+        fetch-depth: 0
+        persist-credentials: false
+
+    - name: Install git-attributed
+      if: steps.event.outputs.run == 'true'
+      shell: bash
+      env:
+        ATTRIBUTED_VERSION: ${{ inputs.version }}
+        ATTRIBUTED_VERIFY_ATTESTATION: ${{ inputs.verify-attestation }}
+        GH_TOKEN: ${{ inputs.token || github.token }}
+      run: bash "$GITHUB_ACTION_PATH/action/install.sh"
+
+    - name: Write and push attribution notes
+      if: steps.event.outputs.run == 'true'
+      shell: bash
+      env:
+        ATTRIBUTED_SOURCE: ${{ github.event.pull_request.head.sha }}
+        ATTRIBUTED_TARGET: ${{ github.event.pull_request.merge_commit_sha }}
+        ATTRIBUTED_PR_NUMBER: ${{ github.event.pull_request.number }}
+        ATTRIBUTED_REMOTE_URL: ${{ github.server_url }}/${{ github.repository }}.git
+        ATTRIBUTED_TOKEN: ${{ inputs.token || github.token }}
+        ATTRIBUTED_MODE: ${{ inputs.mode }}
+        GIT_CONFIG_NOSYSTEM: "1"
+        GIT_CONFIG_GLOBAL: /dev/null
+      run: bash "$GITHUB_ACTION_PATH/action/reconstruct.sh"
