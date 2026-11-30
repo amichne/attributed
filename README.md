@@ -7,7 +7,7 @@
 [![Go](https://img.shields.io/github/go-mod/go-version/amichne/attributed)](go.mod)
 [![Docs](https://img.shields.io/badge/docs-attributed.michne.com-266452)](https://attributed.michne.com)
 
-![git attributed blame shows Ada's lines as human and Claude Code's lines as ai:claude/claude-opus-5-5](docs/assets/blame.gif)
+![git attributed blame shows Ada's lines as human and Claude Code's lines as ai:claude/claude-opus-5-5](docs/images/blame.gif)
 
 Agent hooks snapshot each file before and after the agent edits it. When you commit, a Git hook matches those snapshots to what Git committed and writes the line ranges to `refs/notes/attributed`.
 
@@ -59,7 +59,7 @@ go build -o git-attributed ./cmd/git-attributed && ATTRIBUTED_BIN=./git-attribut
 
 Pull request titles follow [Conventional Commits](https://www.conventionalcommits.org/) (`feat:`, `fix:`, `docs:`). [release-please](https://github.com/googleapis/release-please) reads them on `main` to keep a release pull request with the next version and `CHANGELOG.md`; merging it publishes the release, and GoReleaser builds the archives and updates the Homebrew cask. `bash scripts/cask-smoke.sh` installs that cask from a local mirror.
 
-`marketplace/` and `commands/` are generated from `integrations/`. Edit the source, then regenerate as the [projection guide](docs/extraction.mdx#project-harness-integrations) describes. `vhs docs/assets/blame.tape` re-records the demo.
+`marketplace/` and `commands/` are generated from `integrations/`. Edit the source, then regenerate as the [projection guide](tools/projection/README.md) describes. `vhs docs/assets/blame.tape` re-records the demo.
 
 ### Docs publishing
 

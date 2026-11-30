@@ -5,7 +5,7 @@
 # docs/assets/blame-setup.sh builds git-attributed from this checkout and
 # prepares a repository where Ada wrote add() and Claude Code then added mul().
 
-Output docs/assets/blame.gif
+Output docs/images/blame.gif
 
 Require git
 Require go

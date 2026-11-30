@@ -1,5 +1,5 @@
 # Attributed documentation
 
-The first readers are maintainers deciding which parts of git-byline can form a smaller Git-native attribution tool. They need to reproduce the upstream reference build, trace evidence from an agent edit to a commit, and judge which behaviors survive extraction.
+Readers are developers who want to know which lines of their repository came from a person and which from an AI agent. They need to install Attributed, set up hooks for their agents, read attribution with `blame` and `verify`, and understand what it stores in Git and what it guarantees.
 
-Document observed upstream behavior separately from downstream requirements. Link each qualification result to its revision, command, and scope. Add installation instructions when Attributed has an installable binary.
+Document the product as it ships. Keep project history, upstream comparisons, and maintainer process out of the docs site; maintainer guides live beside the code they describe.
