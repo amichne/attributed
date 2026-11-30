@@ -417,6 +417,21 @@ forge_merge_case() {
     ATTRIBUTED_PR_NUMBER=1 ATTRIBUTED_REMOTE_URL="$remote" bash "$ACTION_DIR/reconstruct.sh" 2>&1)" ||
     fail "$method: reconstruct rerun: $out"
   require "$method: rerun is a no-op" "$out" "no new notes to push"
+
+  # Pulling the merge fetches its notes, so the next commit keeps the
+  # attribution of the lines it inherits instead of marking them untracked.
+  git -C "$dev" switch -q main || fail "$method: switch dev to main"
+  out="$(git -C "$dev" pull -q --ff-only 2>&1)" || fail "$method: dev pull: $out"
+  git -C "$dev" notes --ref=attributed show "$target" >/dev/null 2>&1 ||
+    fail "$method: pull did not fetch the merge's note"
+  printf 'human three\n' >>"$dev/app.txt"
+  git -C "$dev" commit -qam "human three" || fail "$method: commit after pull"
+  local blame
+  blame="$(cd "$dev" && "$BIN" blame app.txt)" || fail "$method: blame after pull"
+  require "$method: inherited ai lines after pull" "$blame" "ai:claude/forge-model"
+  if grep -q untracked <<<"$blame"; then
+    fail "$method: commit after pull marked inherited lines untracked: $blame"
+  fi
 }
 
 for method in squash rebase merge; do

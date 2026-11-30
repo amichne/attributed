@@ -292,11 +292,21 @@ func changeSelectedGitHooks(
 	executable string,
 	install bool,
 ) ([]string, error) {
+	fetchNotes := func(command string) string {
+		if options.LocalNotes {
+			return command
+		}
+		return withFetchNotes(executable, command)
+	}
 	specs := []gitHookChange{
-		{name: "post-commit", command: postCommitCommand(executable), install: install},
+		{name: "post-commit", command: fetchNotes(postCommitCommand(executable)), install: install},
 		{name: "pre-push", command: notesPushCommand(executable), install: install && !options.LocalNotes},
-		{name: "post-rewrite", command: rewriteHookCommand(executable, "post-rewrite", true), install: install},
-		{name: "post-merge", command: postMergeCommand(executable), install: install},
+		{
+			name:    "post-rewrite",
+			command: fetchNotes(rewriteHookCommand(executable, "post-rewrite", true)),
+			install: install,
+		},
+		{name: "post-merge", command: fetchNotes(postMergeCommand(executable)), install: install},
 		{name: "post-checkout", command: rewriteHookCommand(executable, "post-checkout", false), install: install},
 		{
 			name:    "reference-transaction",
@@ -405,6 +415,26 @@ func isNotesPushCommand(command string) bool {
 	}
 	return strings.HasPrefix(command, notesPushPrefix) &&
 		commandHasGitAttributedExecutable(strings.TrimPrefix(command, notesPushPrefix), notesPushSuffix)
+}
+
+// fetchNotesSignature fetches the notes of commits a pull brought before
+// the hook builds on them. It reads no hook input, so post-rewrite input
+// stays for the rewrite step, and it never fails the hook.
+const fetchNotesSignature = " fetch-notes --if-missing </dev/null || true"
+
+// withFetchNotes puts the notes fetch before command, for hooks that share
+// notes.
+func withFetchNotes(executable, command string) string {
+	return quoteExecutable(executable) + fetchNotesSignature + "\n" + command
+}
+
+// cutFetchNotes returns command without a leading notes fetch line.
+func cutFetchNotes(command string) string {
+	first, rest, found := strings.Cut(command, "\n")
+	if !found || !commandHasGitAttributedExecutable(first, fetchNotesSignature) {
+		return command
+	}
+	return rest
 }
 
 func postCommitCommand(executable string) string {
@@ -2054,7 +2084,7 @@ func managedGitHookBlock(block string) bool {
 	if !strings.HasPrefix(block, prefix) || !strings.HasSuffix(block, suffix) {
 		return false
 	}
-	command := cutGitHookGuard(strings.TrimSuffix(strings.TrimPrefix(block, prefix), suffix))
+	command := cutFetchNotes(cutGitHookGuard(strings.TrimSuffix(strings.TrimPrefix(block, prefix), suffix)))
 	return isNotesPushCommand(command) ||
 		isPostCommitCommand(command) ||
 		isPostMergeCommand(command) ||

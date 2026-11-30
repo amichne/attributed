@@ -17,6 +17,10 @@
         {
           "type": "generic",
           "path": "action.yml"
+        },
+        {
+          "type": "generic",
+          "path": "internal/app/workflow.go"
         }
       ],
       "bump-minor-pre-major": true

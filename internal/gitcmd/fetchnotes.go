@@ -1,0 +1,97 @@
+package gitcmd
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"strings"
+)
+
+// networkVariables are the Git variables that choose how Git reaches a
+// remote. The fetch keeps them, so it connects the way the user's own pull
+// did, while every other GIT_ variable from the hook stays out.
+var networkVariables = map[string]bool{
+	"GIT_SSH":           true,
+	"GIT_SSH_COMMAND":   true,
+	"GIT_SSH_VARIANT":   true,
+	"GIT_ASKPASS":       true,
+	"GIT_PROXY_COMMAND": true,
+	"GIT_SSL_CAINFO":    true,
+	"GIT_SSL_CAPATH":    true,
+}
+
+// Upstream returns the remote and the commit that the current branch tracks.
+// found is false on a detached HEAD, on a branch without an upstream, and
+// for an upstream that is another local branch.
+func (repo *Repo) Upstream() (remote, commit string, found bool, err error) {
+	branch, attached, err := repo.CurrentBranchRef()
+	if err != nil || !attached {
+		return "", "", false, err
+	}
+	out, err := repo.run("read upstream", nil,
+		"for-each-ref", "--format=%(upstream:remotename)%00%(upstream)", "--", branch)
+	if err != nil {
+		return "", "", false, err
+	}
+	remote, upstreamRef, _ := strings.Cut(strings.TrimRight(string(out), "\n"), "\x00")
+	if remote == "" || remote == "." || upstreamRef == "" {
+		return "", "", false, nil
+	}
+	commit, found, err = repo.RefValue(upstreamRef)
+	if err != nil || !found {
+		return "", "", false, err
+	}
+	return remote, commit, true, nil
+}
+
+// FetchNotes fetches refs/notes/attributed from remote into RemoteNotesRef,
+// where MergeRemoteNotes merges it, with the same protections as the
+// pre-push hook: fetch.fsckObjects rejects malformed objects, the empty
+// --refmap keeps a configured notes refspec from overwriting local notes,
+// and --no-filter brings the note blobs into a partial clone. A remote
+// without attribution notes is an error.
+func (repo *Repo) FetchNotes(remote string) error {
+	if remote == "" || strings.HasPrefix(remote, "-") || strings.ContainsAny(remote, "\x00\n\r") {
+		return fmt.Errorf("invalid remote %q", remote)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), commandTimeout)
+	defer cancel()
+	command := exec.CommandContext(ctx, repo.gitBin,
+		"-c", "fetch.fsckObjects=true",
+		"fetch", "--quiet", "--no-tags", "--no-recurse-submodules",
+		"--no-write-fetch-head", "--no-auto-maintenance", "--no-filter", "--refmap=",
+		"--", remote, "+"+attributedNotesRef+":"+RemoteNotesRef)
+	command.Dir = repo.Root
+	command.Env = append(networkEnvironment(),
+		"GIT_TERMINAL_PROMPT=0",
+		"GIT_ATTRIBUTED_NESTED=1",
+		"LC_ALL=C",
+	)
+	stderr := limitedBuffer{limit: maxOutputBytes}
+	command.Stderr = &stderr
+	err := command.Run()
+	if ctx.Err() != nil {
+		return fmt.Errorf("fetch attribution notes from %s timed out: %w", remote, ctx.Err())
+	}
+	if err != nil {
+		message := strings.TrimSpace(stderr.String())
+		if message == "" {
+			message = err.Error()
+		}
+		return errors.New("fetch attribution notes from " + remote + ": " + message)
+	}
+	return nil
+}
+
+func networkEnvironment() []string {
+	result := gitEnvironment()
+	for _, value := range os.Environ() {
+		name, _, _ := strings.Cut(value, "=")
+		if networkVariables[strings.ToUpper(name)] {
+			result = append(result, value)
+		}
+	}
+	return result
+}

@@ -164,16 +164,26 @@ func commands() []*command {
 			run:   runForgeMerge,
 		},
 		{
+			name:  "fetch-notes",
+			short: "fetch and merge attribution notes from a remote",
+			usage: fetchNotesUsage,
+			run:   runFetchNotes,
+		},
+		{
 			name:  "setup",
 			short: "choose and install agent and Git hooks",
-			usage: "Usage: git-attributed setup [--agent AGENTS] [--git=false] [--local-notes] [--user|--project] [--yes]\n\n" +
+			usage: "Usage: git-attributed setup [--agent AGENTS] [--git=false] [--local-notes] [--user|--project] [--workflow] [--yes]\n\n" +
 				"Install agent and Git hooks. Every agent and Git start selected; setup\n" +
 				"does not look at your system to guess which agents you use.\n" +
 				"On a terminal, setup shows the selection to change, asks for the\n" +
 				"agent scope and note sharing, and confirms before writing; the flags\n" +
 				"set what starts selected. With --yes, or when stdin or stderr is not\n" +
 				"a terminal, setup installs the flags' selection without prompts.\n" +
-				"AGENTS takes the same values as install-hooks; the default is all.",
+				"AGENTS takes the same values as install-hooks; the default is all.\n" +
+				"--workflow also writes " + workflowPath + ", which runs\n" +
+				"the attribution GitHub Action after merges on GitHub. On a terminal,\n" +
+				"setup offers it when a remote points at GitHub. An existing file there\n" +
+				"is never replaced.",
 			run: runSetup,
 		},
 		{
@@ -183,7 +193,8 @@ func commands() []*command {
 				"Merge managed hooks without replacing existing configuration.\n" +
 				"AGENTS is claude, droid, codex, copilot, or devin, a comma-separated\n" +
 				"list of them, all, or none. The default is claude,droid.\n" +
-				"Git hooks share attribution notes on push unless --local-notes is set.\n" +
+				"Git hooks push attribution notes, and fetch the notes of pulled commits,\n" +
+				"unless --local-notes is set.\n" +
 				"--template manages Git hooks in the git-attributed Git template\n" +
 				"directory, so every new git init and git clone is attributed.",
 			run: runInstallHooks,
