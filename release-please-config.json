@@ -21,6 +21,14 @@
         {
           "type": "generic",
           "path": "internal/app/workflow.go"
+        },
+        {
+          "type": "generic",
+          "path": "docs/git.mdx"
+        },
+        {
+          "type": "generic",
+          "path": "README.md"
         }
       ],
       "bump-minor-pre-major": true
