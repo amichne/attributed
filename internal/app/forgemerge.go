@@ -15,7 +15,8 @@ const forgeMergeUsage = "Usage: git-attributed forge-merge --source REV --target
 	"names the squash or merge commit, or the last commit of a rebase merge.\n" +
 	"The notes are reprojected from the pull request's own notes, so fetch\n" +
 	"refs/notes/attributed first. auto tells squash and rebase merges apart\n" +
-	"by patch ID; a merge commit is always handled as one. Lines no source\n" +
+	"by patch ID; a merge commit is always handled as one. Lines the target\n" +
+	"branch changed meanwhile keep the attribution of its notes, and lines no\n" +
 	"note explains are untracked.\n\n" +
 	"Only notes change: local checkpoints and state are left alone. A\n" +
 	"different existing note on a target commit is never replaced. Push\n" +

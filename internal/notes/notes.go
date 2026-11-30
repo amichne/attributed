@@ -425,7 +425,17 @@ type Finder struct {
 	noted       map[string]string
 	histories   map[string][]string
 	decoded     map[string]decodedNote
+	written     map[string]model.Note
 	cacheBudget int
+}
+
+// Remember makes a note that the caller wrote after this Finder listed the
+// noted commits visible to later lookups.
+func (finder *Finder) Remember(commit string, note model.Note) {
+	if finder.written == nil {
+		finder.written = map[string]model.Note{}
+	}
+	finder.written[commit] = note
 }
 
 type decodedNote struct {
@@ -456,13 +466,18 @@ func (finder *Finder) Find(start, path, blob string) (model.Note, bool, []string
 	}
 	var warnings []string
 	for _, commit := range history {
-		noteBlob, ok := finder.noted[commit]
-		if !ok {
-			continue
-		}
-		decoded, err := finder.note(commit, noteBlob)
-		if err != nil {
-			return model.Note{}, false, warnings, err
+		var decoded decodedNote
+		if note, ok := finder.written[commit]; ok {
+			decoded.note = note
+		} else {
+			noteBlob, ok := finder.noted[commit]
+			if !ok {
+				continue
+			}
+			decoded, err = finder.note(commit, noteBlob)
+			if err != nil {
+				return model.Note{}, false, warnings, err
+			}
 		}
 		if decoded.err != nil {
 			warnings = append(warnings, fmt.Sprintf("ignored attribution note on %s: %v", commit, decoded.err))

@@ -584,10 +584,12 @@ func Annotate(repo *gitcmd.Repo) (AnnotateResult, error) {
 	// contentFallback covers content no checkpoint explains. On a merge it
 	// stays untracked, including for the pending worktree projection: the
 	// merge result must not become human attribution on the next commit.
+	// Lines a merge takes from its other parents keep their attribution
+	// there.
 	contentFallback := model.Attribution{Author: model.AuthorHuman, Identity: identity}
 	if len(parents) > 1 {
 		contentFallback = model.Attribution{Author: model.AuthorUntracked}
-		warnings = append(warnings, "merge commit uses first-parent attribution; unmatched content is untracked")
+		warnings = append(warnings, "merge commit takes attribution from its parents; unmatched content is untracked")
 	}
 
 	// A large merge touches hundreds of paths. Batched lookups keep the
@@ -655,7 +657,16 @@ func Annotate(repo *gitcmd.Repo) (AnnotateResult, error) {
 					}
 					return AnnotateResult{}, err
 				}
-				committed, err = engine.Project(replayed, content, contentFallback)
+				var layers []engine.Snapshot
+				if len(parents) > 1 {
+					var layerWarnings []string
+					layers, layerWarnings, err = mergedParentLayers(repo, finder, parents[1:], path)
+					warnings = append(warnings, layerWarnings...)
+					if err != nil {
+						return AnnotateResult{}, fmt.Errorf("read merged attribution %s: %w", path, err)
+					}
+				}
+				committed, err = engine.ProjectLayered(append(layers, replayed), content, contentFallback)
 				if err != nil {
 					warnings = append(warnings, fmt.Sprintf("skipped unsupported path %s: %v", path, err))
 				} else {
@@ -1015,6 +1026,53 @@ func collectPaths(records []model.Checkpoint, state model.State, changes map[str
 
 func initialSnapshot(repo *gitcmd.Repo, state model.State, parent, path string) (engine.Snapshot, []string, error) {
 	return initialSnapshotWith(repo, notes.NewFinder(repo), state, parent, path)
+}
+
+// mergedParentLayers returns the attribution of path at each merged parent
+// after the first, for the lines a merge takes from them. The first
+// parent's replayed snapshot goes on top, so it wins where both match. A
+// parent without the path or a note for it adds nothing, and its lines stay
+// untracked.
+func mergedParentLayers(
+	repo *gitcmd.Repo,
+	finder *notes.Finder,
+	merged []string,
+	path string,
+) ([]engine.Snapshot, []string, error) {
+	var layers []engine.Snapshot
+	var warnings []string
+	for _, parent := range merged {
+		blob, exists, err := repo.BlobID(parent, path)
+		if err != nil {
+			return nil, warnings, err
+		}
+		if !exists {
+			continue
+		}
+		note, found, findWarnings, err := finder.Find(parent, path, blob)
+		warnings = append(warnings, findWarnings...)
+		if err != nil {
+			return nil, warnings, err
+		}
+		if !found {
+			continue
+		}
+		content, err := repo.ReadBlob(blob)
+		if err != nil {
+			if errors.Is(err, gitcmd.ErrOutputLimit) {
+				warnings = append(warnings, fmt.Sprintf("skipped merged attribution %s:%s: %v", parent, path, err))
+				continue
+			}
+			return nil, warnings, err
+		}
+		snapshot, err := engine.NewSnapshot(content, note.Files[path].Ranges)
+		if err != nil {
+			warnings = append(warnings, fmt.Sprintf("skipped merged attribution %s:%s: %v", parent, path, err))
+			continue
+		}
+		layers = append(layers, snapshot)
+	}
+	return layers, warnings, nil
 }
 
 // initialSnapshotWith is initialSnapshot with a Finder shared across the

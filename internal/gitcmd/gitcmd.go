@@ -404,20 +404,25 @@ func (repo *Repo) RevList(from, to string, limit int) ([]string, error) {
 
 // PatchID returns the stable patch identifier for one commit.
 func (repo *Repo) PatchID(commit string) (string, error) {
+	return repo.patchID(commit, false)
+}
+
+// ChangePatchID is PatchID over a diff without context lines, so a commit
+// replayed onto a base that changed lines next to its own edits keeps its
+// patch ID.
+func (repo *Repo) ChangePatchID(commit string) (string, error) {
+	return repo.patchID(commit, true)
+}
+
+func (repo *Repo) patchID(commit string, withoutContext bool) (string, error) {
 	if err := validateRevision(commit, "commit revision"); err != nil {
 		return "", err
 	}
-	diff, err := repo.run(
-		"read commit patch",
-		nil,
-		"diff-tree",
-		"-p",
-		"--root",
-		"--no-commit-id",
-		"--no-ext-diff",
-		"--no-textconv",
-		commit,
-	)
+	args := []string{"diff-tree", "-p", "--root", "--no-commit-id", "--no-ext-diff", "--no-textconv"}
+	if withoutContext {
+		args = append(args, "--unified=0")
+	}
+	diff, err := repo.run("read commit patch", nil, append(args, commit)...)
 	if err != nil {
 		return "", err
 	}

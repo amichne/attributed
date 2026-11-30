@@ -158,15 +158,17 @@ func Reconstruct(repo *gitcmd.Repo, options Options) (Result, error) {
 // rebase merge replays each source commit, so the target carries the same
 // patch as the last source commit. A squash commit carries the combined
 // patch of all of them. One source commit makes both methods identical.
+// Patches are compared without context lines, so a rebase onto a main branch
+// that changed lines next to the pull request's edits still pairs.
 func detectMode(repo *gitcmd.Repo, sourceCommits []string, target string) (string, error) {
 	if len(sourceCommits) == 1 {
 		return ModeSquash, nil
 	}
-	targetPatch, err := repo.PatchID(target)
+	targetPatch, err := repo.ChangePatchID(target)
 	if err != nil {
 		return "", fmt.Errorf("calculate target patch ID: %w", err)
 	}
-	sourcePatch, err := repo.PatchID(sourceCommits[len(sourceCommits)-1])
+	sourcePatch, err := repo.ChangePatchID(sourceCommits[len(sourceCommits)-1])
 	if err != nil {
 		return "", fmt.Errorf("calculate source patch ID: %w", err)
 	}
@@ -260,7 +262,7 @@ func pairByPatchID(
 			warnings = budget.exhausted(warnings)
 			continue
 		}
-		patch, err := repo.PatchID(commit)
+		patch, err := repo.ChangePatchID(commit)
 		if err != nil {
 			return nil, nil, fmt.Errorf("calculate source patch ID %s: %w", commit, err)
 		}
@@ -277,7 +279,7 @@ func pairByPatchID(
 			warnings = budget.exhausted(warnings)
 			continue
 		}
-		patch, err := repo.PatchID(commit)
+		patch, err := repo.ChangePatchID(commit)
 		if err != nil {
 			return nil, nil, fmt.Errorf("calculate target patch ID %s: %w", commit, err)
 		}
