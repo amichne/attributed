@@ -13,31 +13,22 @@ import (
 )
 
 const (
-	// CheckpointVersionV1 is the legacy checkpoint format without branch context.
-	CheckpointVersionV1 = 1
-	// CheckpointVersionV2 is the checkpoint format with a stable lane ID and
-	// attached branch ref.
-	CheckpointVersionV2 = 2
-	// CheckpointVersion is the checkpoint log format Attributed writes. In
-	// git-byline, version 3 added a token usage block that Attributed does not
-	// record.
+	// CheckpointVersion is the only checkpoint log format Attributed reads or
+	// writes. Its records carry a branch ref and a stable lane ID.
 	CheckpointVersion = 3
-	// StateVersionV1 is the legacy state format with one scalar watermark.
-	StateVersionV1 = 1
-	// StateVersionV2 is the legacy state format with per-base lanes.
-	StateVersionV2 = 2
-	// StateVersion is the supported state file format. Version 3 nests stable
-	// lane IDs under their branch context.
+	// StateVersion is the only state file format Attributed reads or writes.
+	// It nests stable lane IDs under their branch context.
 	StateVersion = 3
-	// NoteVersionV1 is the legacy git note format used by persisted state.
+	// NoteVersionV1 is the git-byline note format without sessions.
 	NoteVersionV1 = 1
-	// NoteVersionV2 is the git note format without human identities.
+	// NoteVersionV2 is the git-byline note format without human identities.
 	NoteVersionV2 = 2
-	// NoteVersionV3 is the git note format with human identities.
+	// NoteVersionV3 is the git-byline note format with human identities.
 	NoteVersionV3 = 3
-	// NoteVersion is the git note format Attributed writes. In git-byline,
-	// version 4 added session token counts. Attributed never writes them and
-	// ignores them when it reads a note.
+	// NoteVersion is the only note format Attributed reads or writes.
+	// `import --format byline` upgrades git-byline versions 1 through 3. In
+	// git-byline, version 4 added session token counts; Attributed never
+	// writes them and drops them when it reads a note.
 	NoteVersion = 4
 	// NoteSessionSeparator separates an agent from a session map key.
 	NoteSessionSeparator = "::"
@@ -54,7 +45,7 @@ const (
 
 // SupportedCheckpointVersion reports whether the checkpoint reader supports version.
 func SupportedCheckpointVersion(version int) bool {
-	return version >= CheckpointVersionV1 && version <= CheckpointVersion
+	return version == CheckpointVersion
 }
 
 // Author identifies the source of one or more lines.
@@ -198,7 +189,6 @@ const MaxIdentityBytes = 64
 const MaxBranchRefBytes = 4096
 
 const checkpointLanePrefix = "seq:"
-const legacyCheckpointLanePrefix = "legacy:"
 
 var identityPattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9._+-]*[a-z0-9])?$`)
 
@@ -279,34 +269,17 @@ func CheckpointLaneID(seq uint64) string {
 	return checkpointLanePrefix + strconv.FormatUint(seq, 10)
 }
 
-// LegacyCheckpointLaneID returns the stable ID used by base-only records.
-func LegacyCheckpointLaneID(base string) string {
-	return legacyCheckpointLanePrefix + base
-}
-
-// IsLegacyCheckpointLaneID reports whether a lane keeps base-only matching.
-func IsLegacyCheckpointLaneID(value string) bool {
-	return strings.HasPrefix(value, legacyCheckpointLanePrefix)
-}
-
-// ValidateCheckpointLaneID validates a current or migrated lane identifier.
+// ValidateCheckpointLaneID validates a lane identifier.
 func ValidateCheckpointLaneID(value string) error {
-	switch {
-	case strings.HasPrefix(value, checkpointLanePrefix):
-		seq, err := strconv.ParseUint(strings.TrimPrefix(value, checkpointLanePrefix), 10, 64)
-		if err != nil || seq == 0 {
-			return errors.New("checkpoint lane sequence is invalid")
-		}
-		return nil
-	case strings.HasPrefix(value, legacyCheckpointLanePrefix):
-		base := strings.TrimPrefix(value, legacyCheckpointLanePrefix)
-		if base != "" && !ValidObjectID(base) {
-			return errors.New("legacy checkpoint lane base is invalid")
-		}
-		return nil
-	default:
+	digits, ok := strings.CutPrefix(value, checkpointLanePrefix)
+	if !ok {
 		return errors.New("checkpoint lane ID is invalid")
 	}
+	seq, err := strconv.ParseUint(digits, 10, 64)
+	if err != nil || seq == 0 {
+		return errors.New("checkpoint lane sequence is invalid")
+	}
+	return nil
 }
 
 // ValidObjectID reports whether value can be a Git object ID.

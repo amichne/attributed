@@ -406,41 +406,6 @@ func TestFastForwardMovesOnlyCheckpointsOnUntouchedPaths(t *testing.T) {
 	assertBlameAuthors(t, repo, "local.txt", model.AuthorAI, model.AuthorAI)
 }
 
-func TestFastForwardKeepsLegacyCheckpointsParked(t *testing.T) {
-	t.Parallel()
-	root, repo, base, tip := fastForwardRepo(t, 1)
-	// A version 1 checkpoint from an older release has no branch lane, so
-	// it cannot be split from the agent work that follows it.
-	legacy := model.Checkpoint{
-		Version:    model.CheckpointVersionV1,
-		Kind:       model.CheckpointKindEdit,
-		Seq:        1,
-		BaseCommit: base,
-		TS:         time.Now().UTC().Format(time.RFC3339Nano),
-		Type:       model.AuthorHuman,
-		Files:      []model.Snapshot{{Path: "forge.txt", Exists: true, Blob: mustBlob(t, repo, base, "forge.txt")}},
-	}
-	if err := store.New(repo.GitDir).AppendCheckpoint(legacy); err != nil {
-		t.Fatal(err)
-	}
-	write(t, root, "local.txt", "ai\n")
-	captureAI(t, repo, "local-session", "local.txt")
-	git(t, root, "merge", "-q", "--ff-only", "forge")
-	transaction := runFastForwardHooks(t, repo, base, tip)
-	if len(transaction.Warnings) != 1 || !strings.Contains(transaction.Warnings[0], "stay parked") {
-		t.Fatalf("fast-forward warnings = %q, want parked checkpoints", transaction.Warnings)
-	}
-	records, _ := readCheckpointsAndState(t, repo)
-	if len(records) != 2 {
-		t.Fatalf("checkpoints after fast-forward = %+v", records)
-	}
-	for _, record := range records {
-		if record.BaseCommit != base {
-			t.Fatalf("checkpoint %d base = %s, want parked on %s", record.Seq, record.BaseCommit, base)
-		}
-	}
-}
-
 // splitFastForwardRepo fast-forwards main over one forge commit with one
 // checkpoint on the changed path and one on an untouched path.
 func splitFastForwardRepo(t *testing.T) (string, string, string) {

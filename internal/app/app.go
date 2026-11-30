@@ -151,8 +151,9 @@ func commands() []*command {
 			usage: "Usage: git-attributed import --format gitai|byline [--range REV-RANGE] [--dry-run]\n\n" +
 				"Import Git AI notes from refs/notes/ai, or git-byline notes from\n" +
 				"refs/notes/byline, into refs/notes/attributed. git-byline notes are\n" +
-				"copied unchanged after they match their commit. A different existing\n" +
-				"attributed note is never replaced. Without --range, only HEAD is\n" +
+				"upgraded to the current note version after they match their commit.\n" +
+				"A different existing attributed note is never replaced, except one an\n" +
+				"earlier import copied unchanged. Without --range, only HEAD is\n" +
 				"imported; --range HEAD imports its whole history.",
 			run: runImport,
 		},

@@ -116,7 +116,7 @@ func Capture(repo *gitcmd.Repo, event preset.Event, now time.Time) (CaptureResul
 		return CaptureResult{}, err
 	}
 	warnings := append([]string(nil), logWarnings...)
-	state, stateMigration, err := dataStore.ReadStateForUpdate()
+	state, newState, err := dataStore.ReadStateForUpdate()
 	if err != nil {
 		return CaptureResult{}, err
 	}
@@ -152,8 +152,7 @@ func Capture(repo *gitcmd.Repo, event preset.Event, now time.Time) (CaptureResul
 			warnings = append(warnings, "ignored shell_post without a matching shell_pre")
 			return CaptureResult{Warnings: warnings}, nil
 		}
-		if before.BaseCommit != head ||
-			(before.Version >= model.CheckpointVersionV2 && before.BranchRef != branchRef) {
+		if before.BaseCommit != head || before.BranchRef != branchRef {
 			warnings = append(warnings, "ignored shell_post with a different base or branch context")
 			return CaptureResult{Warnings: warnings}, nil
 		}
@@ -264,9 +263,9 @@ func Capture(repo *gitcmd.Repo, event preset.Event, now time.Time) (CaptureResul
 	if err := dataStore.CheckCheckpointAppend(record, len(records)+len(logWarnings)); err != nil {
 		return CaptureResult{}, err
 	}
-	if stateMigration {
+	if newState {
 		if err := dataStore.WriteState(state); err != nil {
-			return CaptureResult{}, fmt.Errorf("persist state migration: %w", err)
+			return CaptureResult{}, fmt.Errorf("persist new state: %w", err)
 		}
 	}
 	retained := retainedBlobs(records, state, record)
@@ -290,9 +289,7 @@ func currentCheckpointLaneID(
 		if checkpointConsumed(record, state) {
 			continue
 		}
-		if record.Version >= model.CheckpointVersionV2 &&
-			record.BranchRef == branchRef &&
-			record.BaseCommit == base {
+		if record.BranchRef == branchRef && record.BaseCommit == base {
 			return record.LaneID
 		}
 	}
@@ -395,25 +392,15 @@ func snapshotsEqualCheckpoints(left, right []model.Snapshot) bool {
 }
 
 // checkpointConsumed reports whether an annotation already consumed a
-// checkpoint record. The version 1 scalar watermark stays a frozen floor:
-// version 1 could only consume an unbroken journal prefix, so every sequence
-// at or below the floor is consumed and the floor never advances again.
-// Version 3 consumption is per branch and base context: a record counts as
+// checkpoint record. Every sequence at or below the scalar watermark is
+// consumed. Above it, consumption is per branch and lane: a record counts as
 // consumed when its own lane reached its sequence.
 func checkpointConsumed(record model.Checkpoint, state model.State) bool {
 	if record.Seq <= state.LastCheckpointSeq {
 		return true
 	}
-	branchLanes := state.Lanes[record.BranchRef]
-	consumed, ok := branchLanes[checkpointLaneID(record)]
+	consumed, ok := state.Lanes[record.BranchRef][record.LaneID]
 	return ok && record.Seq <= consumed
-}
-
-func checkpointLaneID(record model.Checkpoint) string {
-	if record.Version == model.CheckpointVersionV1 {
-		return model.LegacyCheckpointLaneID(record.BaseCommit)
-	}
-	return record.LaneID
 }
 
 func retainedBlobs(records []model.Checkpoint, state model.State, extra model.Checkpoint) []string {
@@ -941,7 +928,7 @@ func selectRecords(records []model.Checkpoint, state model.State, branchRef, par
 			selection.CarrySeq = record.Seq
 			recordConsumedContext(selection.Consumed, record)
 		default:
-			context := laneContext{BranchRef: record.BranchRef, LaneID: checkpointLaneID(record)}
+			context := laneContext{BranchRef: record.BranchRef, LaneID: record.LaneID}
 			selection.Parked[context]++
 		}
 	}
@@ -949,20 +936,14 @@ func selectRecords(records []model.Checkpoint, state model.State, branchRef, par
 }
 
 func recordConsumedContext(consumed map[laneContext]uint64, record model.Checkpoint) {
-	context := laneContext{BranchRef: record.BranchRef, LaneID: checkpointLaneID(record)}
+	context := laneContext{BranchRef: record.BranchRef, LaneID: record.LaneID}
 	if consumed[context] < record.Seq {
 		consumed[context] = record.Seq
 	}
 }
 
 func recordMatchesContext(record model.Checkpoint, branchRef, base string) bool {
-	return record.BaseCommit == base &&
-		(recordUsesLegacyContext(record) || record.BranchRef == branchRef)
-}
-
-func recordUsesLegacyContext(record model.Checkpoint) bool {
-	return record.Version == model.CheckpointVersionV1 ||
-		model.IsLegacyCheckpointLaneID(record.LaneID)
+	return record.BaseCommit == base && record.BranchRef == branchRef
 }
 
 // advanceLanes records per-context consumption without mutating prior state.

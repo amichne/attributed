@@ -17,7 +17,7 @@ import (
 func TestCoverageCaptureErrorBranches(t *testing.T) {
 	t.Run("edit lock", coverageCaptureLockError)
 	t.Run("current branch", coverageCaptureBranchError)
-	t.Run("migration state write", coverageCaptureMigrationWriteError)
+	t.Run("new state write", coverageCaptureNewStateWriteError)
 	t.Run("shell pre paths", coverageCaptureShellPrePathError)
 	t.Run("shell post paths", coverageCaptureShellPostPathError)
 	t.Run("shell previous snapshot", coverageCaptureShellPreviousError)
@@ -33,7 +33,7 @@ func coverageCaptureBranchError(t *testing.T) {
 	}
 }
 
-func coverageCaptureMigrationWriteError(t *testing.T) {
+func coverageCaptureNewStateWriteError(t *testing.T) {
 	root := testRepo(t)
 	write(t, root, coverageFile, "content\n")
 	commit(t, root, "content")
@@ -42,15 +42,13 @@ func coverageCaptureMigrationWriteError(t *testing.T) {
 	if err := os.MkdirAll(dataStore.Dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	legacy := []byte(`{"version":3,"notes_version":3,"pending":{"files":{}},"lanes":{}}` + "\n")
-	if err := os.WriteFile(dataStore.StatePath(), legacy, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	// No state file exists, so capture must persist a new one; the fake Git
+	// replaces the state path with a directory before that write.
 	t.Setenv("FAKE_GIT_STATE_PATH", dataStore.StatePath())
 	if _, err := Capture(repo, preset.Event{
 		Type: model.AuthorHuman, Paths: []string{coverageFile},
-	}, time.Now()); err == nil || !strings.Contains(err.Error(), "persist state migration") {
-		t.Fatalf("Capture migration write error = %v", err)
+	}, time.Now()); err == nil || !strings.Contains(err.Error(), "persist new state") {
+		t.Fatalf("Capture new state write error = %v", err)
 	}
 }
 

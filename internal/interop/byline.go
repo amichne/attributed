@@ -9,14 +9,17 @@ import (
 )
 
 // BylineNotesRef is the canonical note namespace of upstream git-byline.
-// Attributed shares its note format, versions 1 through 4, and writes its
-// own notes under refs/notes/attributed instead.
+// git-byline wrote note versions 1 through 4; Attributed reads and writes
+// only version 4, under refs/notes/attributed.
 const BylineNotesRef = "refs/notes/byline"
 
-// ImportByline copies git-byline notes into refs/notes/attributed. Each
-// note must decode as a supported note version and match its commit's
-// blobs and line counts. The original bytes are copied, so the note keeps
-// its version. An existing different attributed note is never replaced.
+const attributedNotesRef = "refs/notes/attributed"
+
+// ImportByline upgrades git-byline notes to the current note version and
+// writes them to refs/notes/attributed. Each note must match its commit's
+// blobs and line counts. An existing different attributed note is never
+// replaced, except a note that an earlier import copied unchanged from
+// refs/notes/byline, which is replaced with its upgrade.
 func ImportByline(repo *gitcmd.Repo, revisionRange string, dryRun bool) (ImportResult, error) {
 	if repo == nil {
 		return ImportResult{}, errors.New("interop repository is nil")
@@ -27,36 +30,46 @@ func ImportByline(repo *gitcmd.Repo, revisionRange string, dryRun bool) (ImportR
 	}
 	result := ImportResult{}
 	for _, commit := range commits {
-		data, found, err := repo.ReadNoteRef(BylineNotesRef, commit)
+		source, found, err := repo.ReadNoteRef(BylineNotesRef, commit)
 		if err != nil {
 			return result, fmt.Errorf("read git-byline note on %s: %w", commit, err)
 		}
 		if !found {
 			continue
 		}
-		note, err := notes.Decode(data)
-		if err == nil {
-			err = validateNoteFiles(repo, commit, note)
-		}
+		upgraded, err := upgradeBylineNote(repo, commit, source)
 		if err != nil {
 			result.Skipped++
 			result.Warnings = append(result.Warnings, fmt.Sprintf("skipped git-byline note on %s: %v", commit, err))
 			continue
 		}
-		existing, exists, err := repo.ReadNoteRef("refs/notes/attributed", commit)
+		existing, exists, err := repo.ReadNoteRef(attributedNotesRef, commit)
 		if err != nil {
 			return result, fmt.Errorf("read attributed note on %s: %w", commit, err)
 		}
-		if exists {
-			if !sameNoteBytes(existing, data) {
-				result.Skipped++
-				result.Warnings = append(result.Warnings,
-					fmt.Sprintf("skipped %s: existing attributed note is different", commit))
-			}
+		switch {
+		case exists && sameNoteBytes(existing, upgraded):
 			continue
-		}
-		if !dryRun {
-			if err := repo.WriteNoteRef("refs/notes/attributed", commit, data); err != nil {
+		case exists && sameNoteBytes(existing, source):
+			if !dryRun {
+				replaced, err := repo.ReplaceNoteRefIfEqual(attributedNotesRef, commit, existing, upgraded)
+				if err != nil {
+					return result, fmt.Errorf("upgrade attributed note on %s: %w", commit, err)
+				}
+				if !replaced {
+					result.Skipped++
+					result.Warnings = append(result.Warnings,
+						fmt.Sprintf("skipped %s: attributed note changed during import", commit))
+					continue
+				}
+			}
+		case exists:
+			result.Skipped++
+			result.Warnings = append(result.Warnings,
+				fmt.Sprintf("skipped %s: existing attributed note is different", commit))
+			continue
+		case !dryRun:
+			if err := repo.WriteNoteRef(attributedNotesRef, commit, upgraded); err != nil {
 				if isDifferentNoteConflict(err) {
 					result.Skipped++
 					result.Warnings = append(result.Warnings,
@@ -69,4 +82,17 @@ func ImportByline(repo *gitcmd.Repo, revisionRange string, dryRun bool) (ImportR
 		result.Imported++
 	}
 	return result, nil
+}
+
+// upgradeBylineNote returns the current-version encoding of one git-byline
+// note after checking it against its commit.
+func upgradeBylineNote(repo *gitcmd.Repo, commit string, source []byte) ([]byte, error) {
+	note, err := notes.UpgradeByline(source)
+	if err != nil {
+		return nil, err
+	}
+	if err := validateNoteFiles(repo, commit, note); err != nil {
+		return nil, err
+	}
+	return notes.Encode(note)
 }

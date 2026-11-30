@@ -277,98 +277,6 @@ func TestSessionWithoutSurvivingOutputUsesZeroCounters(t *testing.T) {
 	}
 }
 
-func TestLegacyStateLoadsAndNextAnnotationWritesCurrentNote(t *testing.T) {
-	t.Parallel()
-	root := testRepo(t)
-	write(t, root, "file.txt", "base\n")
-	base := commit(t, root, "base")
-	repo, err := gitcmd.Discover(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := Annotate(repo); err != nil {
-		t.Fatal(err)
-	}
-	currentData, found, err := repo.ReadNote(base)
-	if err != nil || !found {
-		t.Fatalf("ReadNote(base) = %t, %v", found, err)
-	}
-	currentNote, err := notes.Decode(currentData)
-	if err != nil {
-		t.Fatal(err)
-	}
-	legacyFiles := map[string]model.NoteFile{}
-	for path, file := range currentNote.Files {
-		ranges := make([]model.Range, len(file.Ranges))
-		for index, value := range file.Ranges {
-			value.Identity = ""
-			ranges[index] = value
-		}
-		legacyFiles[path] = model.NoteFile{Blob: file.Blob, Ranges: ranges}
-	}
-	legacyData, err := json.Marshal(struct {
-		Version int                       `json:"version"`
-		Files   map[string]model.NoteFile `json:"files"`
-	}{Version: model.NoteVersionV1, Files: legacyFiles})
-	if err != nil {
-		t.Fatal(err)
-	}
-	legacyData = append(legacyData, '\n')
-	git(t, root, "notes", "--ref=refs/notes/attributed", "remove", base)
-	if err := repo.WriteNote(base, legacyData); err != nil {
-		t.Fatal(err)
-	}
-	stateStore := store.New(repo.GitDir)
-	stateData, err := os.ReadFile(stateStore.StatePath())
-	if err != nil {
-		t.Fatal(err)
-	}
-	currentVersion := fmt.Sprintf(`"notes_version":%d`, model.NoteVersion)
-	if !strings.Contains(string(stateData), currentVersion) {
-		t.Fatalf("state does not contain current notes version: %s", stateData)
-	}
-	stateData = []byte(strings.Replace(string(stateData), currentVersion, `"notes_version":1`, 1))
-	if err := os.WriteFile(stateStore.StatePath(), stateData, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	loaded, err := stateStore.ReadState()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if loaded.NotesVersion != model.NoteVersion {
-		t.Fatalf("ReadState() notes version = %d, want %d", loaded.NotesVersion, model.NoteVersion)
-	}
-	write(t, root, "file.txt", "base\nnext\n")
-	if _, err := Capture(repo, preset.Event{
-		Type: model.AuthorAI, Agent: "droid", Model: "model",
-		Session: "session-1", Paths: []string{"file.txt"},
-	}, time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)); err != nil {
-		t.Fatal(err)
-	}
-	head := commit(t, root, "v2")
-	if _, err := Annotate(repo); err != nil {
-		t.Fatal(err)
-	}
-	data, found, err := repo.ReadNote(head)
-	if err != nil || !found {
-		t.Fatalf("ReadNote() = %t, %v", found, err)
-	}
-	note, err := notes.Decode(data)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if note.Version != model.NoteVersion {
-		t.Fatalf("note version = %d, want %d", note.Version, model.NoteVersion)
-	}
-	finalState, err := os.ReadFile(stateStore.StatePath())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(finalState), currentVersion) {
-		t.Fatalf("state was not upgraded: %s", finalState)
-	}
-}
-
 func TestBlameHeadRequiresAttributionNote(t *testing.T) {
 	t.Parallel()
 	root := testRepo(t)
@@ -1393,10 +1301,13 @@ type selectRecordsTestCase struct {
 
 func TestSelectRecords(t *testing.T) {
 	t.Parallel()
+	// Records on refs/heads/main share one lane per base commit.
+	baseLanes := map[string]string{"parent": "seq:1", "head": "seq:2", "other": "seq:3"}
 	record := func(seq uint64, base string) model.Checkpoint {
 		return model.Checkpoint{
-			Version: model.CheckpointVersionV1,
-			Seq:     seq, BaseCommit: base, Files: []model.Snapshot{},
+			Version: model.CheckpointVersion,
+			Seq:     seq, BranchRef: "refs/heads/main", BaseCommit: base,
+			LaneID: baseLanes[base], Files: []model.Snapshot{},
 		}
 	}
 	branchRecord := func(seq uint64, branchRef, base string) model.Checkpoint {
@@ -1416,7 +1327,7 @@ func TestSelectRecords(t *testing.T) {
 			name:    "skips lane-consumed records",
 			records: []model.Checkpoint{record(1, "other")},
 			lanes: map[string]map[string]uint64{
-				"": {model.LegacyCheckpointLaneID("other"): 1},
+				"refs/heads/main": {baseLanes["other"]: 1},
 			},
 		},
 		{
@@ -1438,7 +1349,7 @@ func TestSelectRecords(t *testing.T) {
 			name:    "consumes a lane while another lane parks",
 			records: []model.Checkpoint{record(1, "parent"), record(2, "other"), record(3, "parent")},
 			lanes: map[string]map[string]uint64{
-				"": {model.LegacyCheckpointLaneID("parent"): 3},
+				"refs/heads/main": {baseLanes["parent"]: 3},
 			},
 			parked: 1,
 		},
@@ -1515,19 +1426,23 @@ func TestAdvanceLanesKeepsConvergedContextsIndependent(t *testing.T) {
 	}
 }
 
-func TestCheckpointConsumedKeepsLegacyLaneAcrossBaseRewrite(t *testing.T) {
+func TestCheckpointConsumedKeepsLaneAcrossBaseRewrite(t *testing.T) {
 	t.Parallel()
-	laneID := model.LegacyCheckpointLaneID("aaaa")
 	state := model.NewState()
-	state.Lanes[""] = map[string]uint64{laneID: 7}
+	state.Lanes["refs/heads/main"] = map[string]uint64{"seq:3": 7}
 	record := model.Checkpoint{
 		Version:    model.CheckpointVersion,
 		Seq:        7,
+		BranchRef:  "refs/heads/main",
 		BaseCommit: "bbbb",
-		LaneID:     laneID,
+		LaneID:     "seq:3",
 	}
 	if !checkpointConsumed(record, state) {
-		t.Fatal("rewritten legacy checkpoint lost its consumed watermark")
+		t.Fatal("rewritten checkpoint lost its consumed watermark")
+	}
+	record.BranchRef = "refs/heads/feature"
+	if checkpointConsumed(record, state) {
+		t.Fatal("checkpoint on another branch used this branch's watermark")
 	}
 }
 
@@ -1753,8 +1668,7 @@ func setupStrandedBranchEvidence(t *testing.T, deleteBranch bool) (*gitcmd.Repo,
 // TestAnnotateParksAndResumesForeignLane walks the issue #30 scenario:
 // evidence captured on one branch must not block annotation on another,
 // must keep its retention protection while parked, and must be consumed
-// when its branch and base return. The on-disk state starts as version 1 so the
-// in-memory migration is exercised end to end.
+// when its branch and base return.
 func TestAnnotateParksAndResumesForeignLane(t *testing.T) {
 	t.Parallel()
 	root := testRepo(t)
@@ -1768,12 +1682,6 @@ func TestAnnotateParksAndResumesForeignLane(t *testing.T) {
 		t.Fatal(err)
 	}
 	stateStore := store.New(repo.GitDir)
-	legacy := `{"version":1,"last_annotated_commit":"` + stateMarker(t, repo) +
-		`","last_checkpoint_seq":0,"notes_version":3,` +
-		`"pending":{"base_commit":"` + stateMarker(t, repo) + `","files":{}}}` + "\n"
-	if err := os.WriteFile(stateStore.StatePath(), []byte(legacy), 0o600); err != nil {
-		t.Fatal(err)
-	}
 
 	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	git(t, root, "checkout", "-b", "feature")
@@ -1788,13 +1696,6 @@ func TestAnnotateParksAndResumesForeignLane(t *testing.T) {
 		Session: "session-1", Paths: []string{"feat.txt"},
 	}, now); err != nil {
 		t.Fatal(err)
-	}
-	migrated, err := os.ReadFile(stateStore.StatePath())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(migrated), `"version":3`) {
-		t.Fatalf("Capture persisted state %q, want version 3 fence", migrated)
 	}
 	git(t, root, "stash")
 	git(t, root, "checkout", "main")
@@ -1880,18 +1781,8 @@ func assertParkedLaneState(t *testing.T, repo *gitcmd.Repo, stateStore store.Sto
 		t.Fatal(err)
 	}
 	if state.Version != model.StateVersion || state.LastCheckpointSeq != 0 || len(state.Lanes) != 0 {
-		t.Fatalf("migrated state = %+v, want current version with the frozen floor", state)
+		t.Fatalf("parked state = %+v, want no consumed lanes", state)
 	}
-}
-
-// stateMarker returns the current annotated boundary for a legacy state file.
-func stateMarker(t *testing.T, repo *gitcmd.Repo) string {
-	t.Helper()
-	head, err := repo.Head()
-	if err != nil {
-		t.Fatal(err)
-	}
-	return head
 }
 
 func assertLastCheckpointSeq(t *testing.T, repo *gitcmd.Repo, want uint64) {

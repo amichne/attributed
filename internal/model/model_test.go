@@ -268,14 +268,16 @@ func TestObjectIDAndNewState(t *testing.T) {
 
 func TestCheckpointVersionsAndLaneIDs(t *testing.T) {
 	t.Parallel()
-	if !SupportedCheckpointVersion(CheckpointVersionV1) ||
-		!SupportedCheckpointVersion(CheckpointVersion) ||
-		SupportedCheckpointVersion(99) {
-		t.Fatal("SupportedCheckpointVersion returned an unexpected result")
+	for _, version := range []int{1, 2, 99} {
+		if SupportedCheckpointVersion(version) {
+			t.Fatalf("SupportedCheckpointVersion(%d) = true", version)
+		}
 	}
-	if CheckpointLaneID(7) != "seq:7" ||
-		LegacyCheckpointLaneID("abcd1234") != "legacy:abcd1234" {
-		t.Fatal("checkpoint lane constructors returned unexpected IDs")
+	if !SupportedCheckpointVersion(CheckpointVersion) {
+		t.Fatal("SupportedCheckpointVersion(current) = false")
+	}
+	if CheckpointLaneID(7) != "seq:7" {
+		t.Fatal("CheckpointLaneID returned an unexpected ID")
 	}
 }
 
@@ -306,19 +308,14 @@ func TestValidateCheckpointLaneID(t *testing.T) {
 		valid bool
 	}{
 		{"seq:1", true},
-		{"legacy:", true},
-		{"legacy:abcd1234", true},
 		{"seq:0", false},
 		{"seq:x", false},
-		{"legacy:bad", false},
+		{"legacy:", false},
+		{"legacy:abcd1234", false},
 		{"other", false},
 	} {
 		if err := ValidateCheckpointLaneID(test.value); (err == nil) != test.valid {
 			t.Fatalf("ValidateCheckpointLaneID(%q) = %v, valid %t", test.value, err, test.valid)
 		}
-	}
-	if !IsLegacyCheckpointLaneID("legacy:abcd1234") ||
-		IsLegacyCheckpointLaneID("seq:1") {
-		t.Fatal("IsLegacyCheckpointLaneID returned an unexpected result")
 	}
 }

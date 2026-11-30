@@ -114,7 +114,7 @@ func writeRecoveryPreview(out io.Writer, report provenance.RecoveryReport) {
 		}
 		branch := checkpoint.BranchRef
 		if branch == "" {
-			branch = "(legacy or detached)"
+			branch = "(detached)"
 		}
 		fmt.Fprintf(out, "Checkpoint %d: branch %s, base %s, object present %t, droppable %t\n",
 			checkpoint.Seq, branch, base, checkpoint.ObjectPresent, checkpoint.Droppable)
@@ -136,7 +136,7 @@ func blockedRecoveryError(report provenance.RecoveryReport) error {
 		}
 		branch := checkpoint.BranchRef
 		if branch == "" {
-			branch = "(legacy or detached)"
+			branch = "(detached)"
 		}
 		details = append(details, fmt.Sprintf(
 			"checkpoint %d branch %s base %s is reachable from %s",

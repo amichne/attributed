@@ -49,17 +49,11 @@ func TestCheckpointRoundTrip(t *testing.T) {
 	}
 }
 
-func TestCheckpointRoundTripReadsVersionOneAndBranchContext(t *testing.T) {
+func TestCheckpointRoundTripKeepsBranchContextAndRejectsOlderVersions(t *testing.T) {
 	t.Parallel()
 	value := New(t.TempDir())
-	legacy := validCheckpoint(1)
-	legacy.Version = model.CheckpointVersionV1
-	legacy.LaneID = ""
-	current := validCheckpoint(2)
+	current := validCheckpoint(1)
 	current.BranchRef = "refs/heads/feature"
-	if err := value.AppendCheckpoint(legacy); err != nil {
-		t.Fatal(err)
-	}
 	if err := value.AppendCheckpoint(current); err != nil {
 		t.Fatal(err)
 	}
@@ -67,14 +61,15 @@ func TestCheckpointRoundTripReadsVersionOneAndBranchContext(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(warnings) != 0 || len(records) != 2 ||
-		records[0].BranchRef != "" ||
-		records[1].BranchRef != "refs/heads/feature" {
+	if len(warnings) != 0 || len(records) != 1 || records[0].BranchRef != "refs/heads/feature" {
 		t.Fatalf("ReadCheckpoints() = %+v, %v", records, warnings)
 	}
-	legacy.BranchRef = "refs/heads/main"
-	if err := value.CheckCheckpointAppend(legacy, len(records)); err == nil {
-		t.Fatal("version 1 checkpoint accepted branch context")
+	for _, version := range []int{1, 2} {
+		older := validCheckpoint(2)
+		older.Version = version
+		if err := value.CheckCheckpointAppend(older, len(records)); err == nil {
+			t.Fatalf("version %d checkpoint accepted", version)
+		}
 	}
 	invalidBase := validCheckpoint(3)
 	invalidBase.BaseCommit = "main"
@@ -89,8 +84,6 @@ func TestRewriteCheckpointBasesUsesBranchContext(t *testing.T) {
 	for _, record := range []model.Checkpoint{
 		func() model.Checkpoint {
 			record := validCheckpoint(1)
-			record.Version = model.CheckpointVersionV1
-			record.LaneID = ""
 			record.BaseCommit = "aaaa"
 			return record
 		}(),
@@ -127,9 +120,7 @@ func TestRewriteCheckpointBasesUsesBranchContext(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if records[0].BaseCommit != "bbbb" ||
-		records[0].Version != model.CheckpointVersionV2 ||
-		records[0].LaneID != model.LegacyCheckpointLaneID("aaaa") ||
+	if records[0].BaseCommit != "aaaa" ||
 		records[1].BaseCommit != "bbbb" ||
 		records[1].LaneID != model.CheckpointLaneID(2) ||
 		records[2].BaseCommit != "aaaa" ||
@@ -209,17 +200,15 @@ func TestMoveCheckpointsRewritesListedRecords(t *testing.T) {
 func TestMoveCheckpointsRejectsInvalidMovesWithoutMutation(t *testing.T) {
 	t.Parallel()
 	value := New(t.TempDir())
-	legacy := validCheckpoint(1)
-	legacy.Version = model.CheckpointVersionV1
-	legacy.LaneID = ""
-	legacy.BaseCommit = "aaaa"
+	detached := validCheckpoint(1)
+	detached.BaseCommit = "aaaa"
 	feature := validCheckpoint(2)
 	feature.BaseCommit = "aaaa"
 	feature.BranchRef = "refs/heads/feature"
 	current := validCheckpoint(3)
 	current.BaseCommit = "aaaa"
 	current.BranchRef = "refs/heads/main"
-	for _, record := range []model.Checkpoint{legacy, feature, current} {
+	for _, record := range []model.Checkpoint{detached, feature, current} {
 		if err := value.AppendCheckpoint(record); err != nil {
 			t.Fatal(err)
 		}
@@ -238,9 +227,9 @@ func TestMoveCheckpointsRejectsInvalidMovesWithoutMutation(t *testing.T) {
 		{"invalid branch", "main", map[uint64]CheckpointMove{3: {BaseCommit: "bbbb", LaneID: lane}}, "branch"},
 		{"symbolic target", "refs/heads/main", map[uint64]CheckpointMove{3: {BaseCommit: "main", LaneID: lane}}, "move target for checkpoint 3"},
 		{"invalid lane", "refs/heads/main", map[uint64]CheckpointMove{3: {BaseCommit: "bbbb", LaneID: "lane"}}, "move lane for checkpoint 3"},
-		{"legacy lane", "refs/heads/main", map[uint64]CheckpointMove{3: {BaseCommit: "bbbb", LaneID: model.LegacyCheckpointLaneID("aaaa")}}, "move lane for checkpoint 3"},
+		{"legacy lane", "refs/heads/main", map[uint64]CheckpointMove{3: {BaseCommit: "bbbb", LaneID: "legacy:aaaa"}}, "move lane for checkpoint 3"},
 		{"empty files", "refs/heads/main", map[uint64]CheckpointMove{3: {BaseCommit: "bbbb", LaneID: lane, Files: []model.Snapshot{}}}, "files are empty"},
-		{"version one record", "refs/heads/main", map[uint64]CheckpointMove{1: {BaseCommit: "bbbb", LaneID: lane}}, "checkpoint 1 is outside branch context"},
+		{"detached record", "refs/heads/main", map[uint64]CheckpointMove{1: {BaseCommit: "bbbb", LaneID: lane}}, "checkpoint 1 is outside branch context"},
 		{"other branch", "refs/heads/main", map[uint64]CheckpointMove{2: {BaseCommit: "bbbb", LaneID: lane}}, "checkpoint 2 is outside branch context"},
 		{"missing record", "refs/heads/main", map[uint64]CheckpointMove{3: {BaseCommit: "bbbb", LaneID: lane}, 9: {BaseCommit: "bbbb", LaneID: lane}}, "checkpoint 9 is missing"},
 	}
@@ -280,7 +269,7 @@ func TestDropCheckpointRecordsPreservesOtherLines(t *testing.T) {
 		t.Fatal(err)
 	}
 	unknown := `{"version":9,"new_field":true}`
-	truncated := `{"version":1`
+	truncated := `{"version":3`
 	data := mustJSON(validCheckpoint(1)) + "\n" +
 		unknown + "\n" +
 		mustJSON(validCheckpoint(2)) + "\n" +
@@ -354,7 +343,7 @@ func TestCheckpointReadEdgeCases(t *testing.T) {
 	}{
 		{"absent", "", 0, false, false},
 		{"unknown version", `{"version":9,"new_field":true}` + "\n", 0, true, false},
-		{"truncated final", `{"version":1`, 0, true, false},
+		{"truncated final", `{"version":3`, 0, true, false},
 		{"invalid interior", "{bad}\n{}\n", 0, false, true},
 		{"empty interior", "\n", 0, false, true},
 		{"duplicate sequence", mustJSON(validCheckpoint(1)) + "\n" + mustJSON(validCheckpoint(1)) + "\n", 0, false, true},
@@ -392,7 +381,7 @@ func TestAppendRepairsTruncatedCheckpointTail(t *testing.T) {
 	if err := os.MkdirAll(value.Dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	data := mustJSON(validCheckpoint(1)) + "\n" + `{"version":1`
+	data := mustJSON(validCheckpoint(1)) + "\n" + `{"version":3`
 	if err := os.WriteFile(value.CheckpointPath(), []byte(data), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -424,7 +413,7 @@ func TestAppendRejectsCompleteInvalidCheckpointTail(t *testing.T) {
 	if err := os.MkdirAll(value.Dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	data := mustJSON(validCheckpoint(1)) + "\n" + `{"version":1,"unknown":true}`
+	data := mustJSON(validCheckpoint(1)) + "\n" + `{"version":3,"unknown":true}`
 	if err := os.WriteFile(value.CheckpointPath(), []byte(data), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -563,7 +552,7 @@ func TestCheckpointAndStateWriteLimits(t *testing.T) {
 	if err := os.MkdirAll(value.Dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	const truncated = `{"version":1`
+	const truncated = `{"version":3`
 	if err := os.WriteFile(value.CheckpointPath(), []byte(truncated), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -686,79 +675,26 @@ func TestStateRoundTripKeepsLanes(t *testing.T) {
 	}
 }
 
-func TestStateMigratesVersionOneInMemory(t *testing.T) {
+func TestStateRejectsOlderVersions(t *testing.T) {
 	t.Parallel()
-	value := New(t.TempDir())
-	if err := os.MkdirAll(value.Dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	legacy := `{"version":1,"last_annotated_commit":"abcd1234","last_checkpoint_seq":42,` +
-		`"notes_version":3,"pending":{"base_commit":"abcd1234","files":{}}}` + "\n"
-	if err := os.WriteFile(value.StatePath(), []byte(legacy), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	state, err := value.ReadState()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if state.Version != model.StateVersion || state.LastCheckpointSeq != 42 ||
-		state.LastAnnotatedCommit != "abcd1234" || len(state.Lanes) != 0 {
-		t.Fatalf("ReadState() = %+v, want current version with the frozen floor", state)
-	}
-	onDisk, err := os.ReadFile(value.StatePath())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(onDisk, []byte(legacy)) {
-		t.Fatal("ReadState rewrote the state file; migration must stay in memory")
-	}
-	if err := value.WriteState(state); err != nil {
-		t.Fatal(err)
-	}
-	onDisk, err = os.ReadFile(value.StatePath())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(onDisk), `"version":3`) {
-		t.Fatalf("WriteState persisted %q, want version 3", onDisk)
-	}
-}
-
-func TestStateMigratesVersionTwoLanes(t *testing.T) {
-	t.Parallel()
-	value := New(t.TempDir())
-	if err := os.MkdirAll(value.Dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	legacy := `{"version":2,"last_checkpoint_seq":0,"notes_version":3,` +
-		`"pending":{"files":{}},"lanes":{"abcd1234":7}}` + "\n"
-	if err := os.WriteFile(value.StatePath(), []byte(legacy), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	state, migrated, err := value.ReadStateForUpdate()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !migrated || state.Version != model.StateVersion ||
-		state.Lanes[""][model.LegacyCheckpointLaneID("abcd1234")] != 7 {
-		t.Fatalf("ReadStateForUpdate() = %+v, %t", state, migrated)
-	}
-}
-
-func TestStateRejectsLanesInVersionOne(t *testing.T) {
-	t.Parallel()
-	value := New(t.TempDir())
-	if err := os.MkdirAll(value.Dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	invalid := `{"version":1,"last_checkpoint_seq":0,"notes_version":3,` +
-		`"pending":{"files":{}},"lanes":{"abcd1234":7}}` + "\n"
-	if err := os.WriteFile(value.StatePath(), []byte(invalid), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := value.ReadState(); err == nil ||
-		!strings.Contains(err.Error(), "version 1 state contains lanes") {
-		t.Fatalf("ReadState() error = %v", err)
+	for _, test := range []struct {
+		data string
+		want string
+	}{
+		{`{"version":1,"last_checkpoint_seq":0,"notes_version":4,"pending":{"files":{}}}`, "unsupported state version 1"},
+		{`{"version":2,"last_checkpoint_seq":0,"notes_version":4,"pending":{"files":{}},"lanes":{"abcd1234":7}}`, "unsupported state version 2"},
+		{`{"version":3,"last_checkpoint_seq":0,"notes_version":3,"pending":{"files":{}},"lanes":{}}`, "unsupported notes version 3"},
+	} {
+		value := New(t.TempDir())
+		if err := os.MkdirAll(value.Dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(value.StatePath(), []byte(test.data+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := value.ReadState(); err == nil || !strings.Contains(err.Error(), test.want) {
+			t.Fatalf("ReadState(%s) error = %v, want %q", test.data, err, test.want)
+		}
 	}
 }
 
@@ -827,8 +763,9 @@ func TestStateErrors(t *testing.T) {
 }
 
 func mustJSON(value model.Checkpoint) string {
-	data := `{"version":1,"kind":"edit","seq":` + string(rune('0'+value.Seq)) +
-		`,"ts":"2026-01-01T00:00:00Z","type":"human","files":[{"path":"file.go","exists":true,"blob":"abcd1234"}]}`
+	seq := string(rune('0' + value.Seq))
+	data := `{"version":3,"kind":"edit","seq":` + seq + `,"lane_id":"seq:` + seq +
+		`","ts":"2026-01-01T00:00:00Z","type":"human","files":[{"path":"file.go","exists":true,"blob":"abcd1234"}]}`
 	return data
 }
 
@@ -853,7 +790,7 @@ func TestReadCheckpointsWarnsOnTruncatedFinalLine(t *testing.T) {
 	}
 	if err := os.WriteFile(
 		value.CheckpointPath(),
-		[]byte(mustJSON(validCheckpoint(1))+"\n"+`{"version":1,"seq"`),
+		[]byte(mustJSON(validCheckpoint(1))+"\n"+`{"version":3,"seq"`),
 		0o600,
 	); err != nil {
 		t.Fatal(err)

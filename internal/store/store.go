@@ -120,12 +120,8 @@ func (store Store) RewriteCheckpointBases(branchRef string, bases map[string]str
 func baseRewrite(branchRef string, bases map[string]string) checkpointRewrite {
 	return func(record model.Checkpoint) (model.Checkpoint, bool, error) {
 		target, mapped := bases[record.BaseCommit]
-		if !mapped || !checkpointMatchesRewriteBranch(record, branchRef) {
+		if !mapped || record.BranchRef != branchRef {
 			return record, false, nil
-		}
-		if record.Version == model.CheckpointVersionV1 {
-			record.Version = model.CheckpointVersionV2
-			record.LaneID = model.LegacyCheckpointLaneID(record.BaseCommit)
 		}
 		record.BaseCommit = target
 		return record, true, nil
@@ -142,8 +138,7 @@ type CheckpointMove struct {
 
 // MoveCheckpoints rewrites the base commit, lane, and optional files of the
 // listed records.
-// Every listed record must be a current-version record on branchRef with
-// a branch lane, so splitting a lane never rewrites a legacy context.
+// Every listed record must be on branchRef.
 func (store Store) MoveCheckpoints(branchRef string, moves map[uint64]CheckpointMove) error {
 	if len(moves) == 0 {
 		return nil
@@ -188,7 +183,7 @@ func validateCheckpointMoves(moves map[uint64]CheckpointMove) ([]uint64, error) 
 		if !model.ValidObjectID(move.BaseCommit) {
 			return nil, fmt.Errorf("move target for checkpoint %d is not a valid object ID", seq)
 		}
-		if err := model.ValidateCheckpointLaneID(move.LaneID); err != nil || model.IsLegacyCheckpointLaneID(move.LaneID) {
+		if err := model.ValidateCheckpointLaneID(move.LaneID); err != nil {
 			return nil, fmt.Errorf("move lane for checkpoint %d is not a branch lane", seq)
 		}
 	}
@@ -204,9 +199,7 @@ func moveRewrite(branchRef string, moves map[uint64]CheckpointMove, found map[ui
 			return record, false, nil
 		}
 		found[record.Seq] = true
-		if record.Version == model.CheckpointVersionV1 ||
-			model.IsLegacyCheckpointLaneID(record.LaneID) ||
-			record.BranchRef != branchRef {
+		if record.BranchRef != branchRef {
 			return record, false, fmt.Errorf("checkpoint %d is outside branch context %q", record.Seq, branchRef)
 		}
 		filesChanged := move.Files != nil && !slices.Equal(record.Files, move.Files)
@@ -371,12 +364,6 @@ func rewriteCheckpointBaseLine(
 	return result, nil
 }
 
-func checkpointMatchesRewriteBranch(record model.Checkpoint, branchRef string) bool {
-	return record.Version == model.CheckpointVersionV1 ||
-		model.IsLegacyCheckpointLaneID(record.LaneID) ||
-		record.BranchRef == branchRef
-}
-
 // StatePath returns the state file path.
 func (store Store) StatePath() string {
 	return filepath.Join(store.Dir, "state.json")
@@ -487,19 +474,8 @@ func validateCheckpoint(record model.Checkpoint) error {
 	if !model.SupportedCheckpointVersion(record.Version) {
 		return fmt.Errorf("unsupported checkpoint version %d", record.Version)
 	}
-	if record.Version == model.CheckpointVersionV1 && record.BranchRef != "" {
-		return errors.New("version 1 checkpoint contains branch context")
-	}
-	if record.Version == model.CheckpointVersionV1 && record.LaneID != "" {
-		return errors.New("version 1 checkpoint contains a lane ID")
-	}
-	if record.Version >= model.CheckpointVersionV2 {
-		if err := model.ValidateCheckpointLaneID(record.LaneID); err != nil {
-			return err
-		}
-		if model.IsLegacyCheckpointLaneID(record.LaneID) && record.BranchRef != "" {
-			return errors.New("legacy checkpoint lane contains branch context")
-		}
+	if err := model.ValidateCheckpointLaneID(record.LaneID); err != nil {
+		return err
 	}
 	if record.BaseCommit != "" && !model.ValidObjectID(record.BaseCommit) {
 		return errors.New("base commit is not a valid object ID")
@@ -727,24 +703,14 @@ func isIncompleteJSON(err error) bool {
 	return errors.As(err, &syntax) && strings.Contains(syntax.Error(), "unexpected end of JSON input")
 }
 
-type stateWire struct {
-	Version             int                `json:"version"`
-	LastAnnotatedCommit string             `json:"last_annotated_commit,omitempty"`
-	LastCheckpointSeq   uint64             `json:"last_checkpoint_seq"`
-	NotesVersion        int                `json:"notes_version"`
-	Pending             model.PendingState `json:"pending"`
-	Lanes               json.RawMessage    `json:"lanes,omitempty"`
-}
-
-// ReadState reads state or returns a new empty state. Legacy states migrate
-// deterministically in memory and persist on the next state write.
+// ReadState reads state or returns a new empty state.
 func (store Store) ReadState() (model.State, error) {
 	state, _, err := store.ReadStateForUpdate()
 	return state, err
 }
 
-// ReadStateForUpdate also reports whether callers must persist migration
-// before writing data that older binaries cannot consume.
+// ReadStateForUpdate also reports whether the state is new, so callers
+// persist it before writing data that depends on it.
 func (store Store) ReadStateForUpdate() (model.State, bool, error) {
 	data, err := readBoundedFile(store.StatePath(), maxStateBytes)
 	if errors.Is(err, os.ErrNotExist) {
@@ -753,74 +719,33 @@ func (store Store) ReadStateForUpdate() (model.State, bool, error) {
 	if err != nil {
 		return model.State{}, false, fmt.Errorf("read state: %w", err)
 	}
-	var wire stateWire
-	if err := decodeStrict(data, &wire); err != nil {
+	var header struct {
+		Version      int `json:"version"`
+		NotesVersion int `json:"notes_version"`
+	}
+	if err := json.Unmarshal(data, &header); err != nil {
 		return model.State{}, false, fmt.Errorf("decode state: %w", err)
 	}
-	state := model.State{
-		Version:             model.StateVersion,
-		LastAnnotatedCommit: wire.LastAnnotatedCommit,
-		LastCheckpointSeq:   wire.LastCheckpointSeq,
-		NotesVersion:        wire.NotesVersion,
-		Pending:             wire.Pending,
-		Lanes:               map[string]map[string]uint64{},
+	if header.Version != model.StateVersion {
+		return model.State{}, false, fmt.Errorf("unsupported state version %d", header.Version)
 	}
-	migrated := wire.Version != model.StateVersion
-	switch wire.Version {
-	case model.StateVersionV1:
-		legacy, err := decodeLegacyLanes(wire.Lanes)
-		if err != nil {
-			return model.State{}, false, fmt.Errorf("decode version 1 lanes: %w", err)
-		}
-		if len(legacy) != 0 {
-			return model.State{}, false, errors.New("version 1 state contains lanes")
-		}
-	case model.StateVersionV2:
-		legacy, err := decodeLegacyLanes(wire.Lanes)
-		if err != nil {
-			return model.State{}, false, fmt.Errorf("decode version 2 lanes: %w", err)
-		}
-		if len(legacy) > 0 {
-			state.Lanes[""] = make(map[string]uint64, len(legacy))
-			for base, consumed := range legacy {
-				state.Lanes[""][model.LegacyCheckpointLaneID(base)] = consumed
-			}
-		}
-	case model.StateVersion:
-		if len(wire.Lanes) > 0 && string(wire.Lanes) != "null" {
-			if err := decodeStrict(wire.Lanes, &state.Lanes); err != nil {
-				return model.State{}, false, fmt.Errorf("decode state lanes: %w", err)
-			}
-		}
-	default:
-		return model.State{}, false, fmt.Errorf("unsupported state version %d", wire.Version)
+	if header.NotesVersion != model.NoteVersion {
+		return model.State{}, false, fmt.Errorf("unsupported notes version %d", header.NotesVersion)
 	}
-	switch state.NotesVersion {
-	case model.NoteVersionV1, model.NoteVersionV2, model.NoteVersionV3:
-		state.NotesVersion = model.NoteVersion
-		migrated = true
-	case model.NoteVersion:
-	default:
-		return model.State{}, false, fmt.Errorf("unsupported notes version %d", state.NotesVersion)
+	var state model.State
+	if err := decodeStrict(data, &state); err != nil {
+		return model.State{}, false, fmt.Errorf("decode state: %w", err)
 	}
 	if state.Pending.Files == nil {
 		state.Pending.Files = map[string]model.PendingFile{}
 	}
+	if state.Lanes == nil {
+		state.Lanes = map[string]map[string]uint64{}
+	}
 	if err := validateState(state); err != nil {
 		return model.State{}, false, fmt.Errorf("validate state: %w", err)
 	}
-	return state, migrated, nil
-}
-
-func decodeLegacyLanes(data json.RawMessage) (map[string]uint64, error) {
-	lanes := map[string]uint64{}
-	if len(data) == 0 || string(data) == "null" {
-		return lanes, nil
-	}
-	if err := decodeStrict(data, &lanes); err != nil {
-		return nil, err
-	}
-	return lanes, nil
+	return state, false, nil
 }
 
 func readBoundedFile(path string, limit int64) ([]byte, error) {
@@ -941,9 +866,6 @@ func validateState(state model.State) error {
 		for _, laneID := range laneIDs {
 			if err := model.ValidateCheckpointLaneID(laneID); err != nil {
 				return fmt.Errorf("lane %q ID %q: %w", branchRef, laneID, err)
-			}
-			if model.IsLegacyCheckpointLaneID(laneID) && branchRef != "" {
-				return fmt.Errorf("legacy lane %q has branch context %q", laneID, branchRef)
 			}
 			if state.Lanes[branchRef][laneID] == 0 {
 				return fmt.Errorf("lane %q ID %q has consumed sequence 0", branchRef, laneID)
