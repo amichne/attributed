@@ -62,7 +62,7 @@ jobs:
 The action first ships in v0.3.0. Each run:
 
 - Downloads the git-attributed release that matches the action version. It checks the archive against `checksums.txt` and verifies its build provenance attestation before running it.
-- Tells a squash merge from a rebase merge by patch ID, and handles a merge commit like a squash. Lines that no pull request note explains are `untracked`.
+- Tells a squash merge from a rebase merge by patch ID, and handles a merge commit like a squash. Lines the main branch changed while the pull request was open keep the attribution of main's notes. Lines that no note explains are `untracked`.
 - Pushes only `refs/notes/attributed`. If someone else pushed notes in the meantime, it merges them the way the `pre-push` hook does and retries. A conflicting note stops the run and changes nothing.
 - Skips pull requests that closed without merging, and pull requests from forks, whose notes never reach this repository.
 
