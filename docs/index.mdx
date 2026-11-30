@@ -1,107 +1,46 @@
 ---
 title: "Attributed"
 sidebarTitle: "Overview"
-description: "Set up agent and Git hooks to record AI line attribution in Git notes."
-keywords: ["git-attributed", "AI attribution", "git notes", "blame"]
+description: "Line-level records of the code AI agents write, captured from the agents' own hooks and stored in Git."
+keywords: ["git-attributed", "AI attribution", "git notes", "blame", "agent hooks"]
 ---
 
-Attributed records which lines an AI agent wrote, commit by commit. Agent hooks snapshot each file before and after the agent edits it. When you commit, a Git hook matches those snapshots to what Git actually committed and writes the result to a Git note.
+Attributed records which lines of each commit an AI agent wrote, which agent and model wrote them, and in which session. The evidence comes from the agents' own hooks at the moment of each edit, and it is stored as Git notes beside your history.
 
 ![git attributed blame shows Ada's lines as human and Claude Code's lines as AI](/images/blame.gif)
 
-## Install
+## How it works
 
-The agent plugins provide setup commands and require the binary on your PATH. On macOS or Linux:
+Claude Code, Codex, Copilot, Factory, and Devin call a hook before and after every file edit. Attributed snapshots the file at both points and keeps the agent, model, and session from the event. At commit time, those snapshots are replayed against the committed content. Nothing is guessed from code style, commit messages, or a model, so the same edits and commit always produce the same note. [How capture works](/capture) walks through the flow and the note format.
 
-```bash
-brew install amichne/tap/git-attributed
-```
-
-Or build it with Go 1.24 or later. Put `$(go env GOPATH)/bin` on `PATH`, or `$(go env GOBIN)` if you set it:
-
-```bash
-go install github.com/amichne/attributed/cmd/git-attributed@latest
-```
-
-Git runs the binary as `git attributed`.
-
-### Install through a Homebrew mirror
-
-The tap ships a cask that downloads one file: the release archive for your platform, pinned by SHA-256. It needs no toolchain and has no dependencies. To install without reaching GitHub, mirror two things:
-
-| Mirror | Of |
+| | |
 | --- | --- |
-| A Git repository | `https://github.com/amichne/homebrew-tap.git` |
-| A file proxy with the same layout | `https://github.com/amichne/attributed/releases/download` |
-
-Then tap the Git mirror and point the formula at the file proxy:
-
-```bash
-brew tap amichne/tap https://git.example.internal/mirrors/amichne/homebrew-tap.git
-export HOMEBREW_GIT_ATTRIBUTED_URL_ROOT=https://artifacts.example.internal/github-releases/amichne/attributed/releases/download
-brew install amichne/tap/git-attributed
-```
-
-Replace the example hosts with your own. With the variable set, Homebrew fetches `<root>/v0.1.0/git-attributed_v0.1.0_darwin_arm64.tar.gz` and never falls back to GitHub; the checksum in the cask still has to match. `HOMEBREW_ARTIFACT_DOMAIN` does not cover this cask, because Homebrew rewrites only bottle downloads with it.
-
-Each archive includes `LICENSE` and `LICENSE.upstream`. Every release publishes `checksums.txt` and a build provenance attestation that `gh attestation verify <archive> --repo amichne/attributed` checks.
+| Line-level attribution | Every line is human, AI with agent and model, or AI edited by a person |
+| Per-session metrics | Lines each agent session added, deleted, kept, and had overwritten |
+| Verifiable | Each note names the blob it describes; `git attributed verify` checks notes against commits |
+| Follows history | Attribution survives amend, rebase, reset, and stash |
+| Plain Git | Notes live in `refs/notes/attributed`. No service, daemon, or network traffic of its own |
+| Never blocks work | Commits land and agents keep working when annotation fails or the binary is missing |
 
 ## Quick start
 
-Install the agent and Git hooks from your repository:
-
 ```bash
+brew install amichne/tap/git-attributed
 git attributed setup
 ```
 
-Setup lists every supported agent and the Git hooks, all selected. It does not look at your system to guess which agents you use. In a terminal, move with the arrow keys or `j` and `k`, press space to toggle a hook, and press Enter to continue. Setup then asks whether agent hooks go in the project or your user settings, whether to push attribution notes, and confirms before writing anything. Press `q` or Ctrl-C to leave without changes. It prints the equivalent command, such as `git attributed setup --yes --agent claude,codex`, for reuse in scripts.
-
-When stdin or stderr is not a terminal, or with `--yes`, setup installs without asking. The flags set the selection: `--agent` takes the values below and defaults to `all`, `--git=false` skips the Git hooks, `--user` writes user-level agent settings, and `--local-notes` turns off note sharing. In a terminal without cursor control, such as `TERM=dumb`, setup asks the same questions one line at a time.
-
-`git attributed install-hooks` remains available for exact, flag-only installs. It defaults to `--agent claude,droid` without the Git hooks, and it also manages the Git template directory with `--template`.
-
-Let your agent edit a file, commit the change, then inspect the attribution:
+Setup selects every agent and the Git hooks, lets you adjust the selection, and confirms before writing. In CI, or with `--yes`, it installs without prompting. Then let your agent edit a file, commit, and inspect the result:
 
 ```bash
 git attributed blame path/to/file
 git attributed verify
 ```
 
-By default, the Git pre-push hook shares attribution notes with the remote you push to. Add `--local-notes` when installing the Git hooks to disable automatic note sharing.
-
-## Supported agents
-
-`--agent` takes one agent, a comma-separated list such as `claude,copilot`, `all`, or `none`. Without it, `setup` selects every agent and `install-hooks` installs the Claude Code and Factory hooks.
-
-| Agent | `--agent` | Hook file | Before the hooks run |
-| --- | --- | --- | --- |
-| Claude Code | `claude` | `.claude/settings.json` | Nothing |
-| Factory | `droid` | `.factory/hooks.json` | Nothing |
-| Codex | `codex` | `.codex/hooks.json` | Trust the project, then approve the hooks in `/hooks` |
-| GitHub Copilot CLI and VS Code | `copilot` | `.github/hooks/git-attributed.json` | Trust the folder; in VS Code, enable `chat.useHooks` |
-| Devin CLI | `devin` | `.devin/hooks.v1.json` | Nothing documented |
-
-Add `--user` to write the user-level files instead: `~/.claude/settings.json`, `~/.factory/hooks.json`, `$CODEX_HOME/hooks.json`, `$COPILOT_HOME/hooks/git-attributed.json`, and `~/.config/devin/config.json`.
-
-The Claude Code, Factory, Codex, and Copilot hooks were tested against real sessions. The Devin hooks follow Devin's documentation, which does not list the input of its file tools, so Attributed accepts the usual spellings. Copilot sends no model name, so its lines read `ai:copilot/unknown`.
-
-VS Code's agent runs the same hooks as Copilot CLI, so its edits are recorded as Copilot's. If an older setup copied `.github/hooks/git-attributed-vscode.json`, Copilot CLI runs it too and it blocked Copilot's edits; `install-hooks --agent copilot` removes Attributed's entries from it, and `git attributed status` warns while it remains.
-
-Copilot, VS Code, and Devin also run the hooks in `.claude/settings.json`. Attributed's Claude Code hook recognizes their input and skips it, so their edits are recorded only by their own hooks and never as Claude Code's.
-
-## Agent plugins
-
-The Claude Code, Factory, and Gemini CLI packages each provide `/git-attributed-setup`. Run it from the repository you want to track, then restart the agent so it picks up the hooks.
-
-| Agent | Package source |
-| --- | --- |
-| Claude Code | [Claude Code marketplace](https://github.com/amichne/attributed/tree/harness/claude) |
-| Factory | [Factory marketplace](https://github.com/amichne/attributed/tree/harness/factory) |
-| Gemini CLI | [Gemini CLI extension](https://github.com/amichne/attributed/tree/harness/gemini) |
-
-The [agent setup guide](https://github.com/amichne/attributed/tree/main/marketplace/harness) has setup commands for Codex, Copilot, and VS Code, and the hook files to copy for Cursor, Windsurf, Grok, OpenCode, and Gemini CLI. After copying one, run `git attributed install-hooks --agent none --git --project` in the repository.
+Notes are pushed with your commits. Add `--local-notes` to keep them on your machine.
 
 ## Next
 
-- [How Attributed uses Git](/git) lists every ref, file, and hook it touches, and how to read or remove them with plain Git.
-- [What you can rely on](/safety) separates the guarantees from the rough edges, including what happens on a machine without the binary.
+- [How capture works](/capture): the capture flow, the note format, and session metrics.
+- [Setup](/setup): other install options, mirrors, setup flags, and per-agent requirements.
+- [How Attributed uses Git](/git): every ref, file, and hook it writes, and how to remove them.
+- [What you can rely on](/safety): guarantees, deliberate stops, and known limits.

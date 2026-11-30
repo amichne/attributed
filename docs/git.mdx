@@ -20,11 +20,11 @@ Attributed stores everything in your repository with ordinary Git objects, refs,
 | `refs/worktree/attributed/remote-notes` | Remote notes fetched while a push merges them, removed afterward | No |
 | `attributed/` in each worktree's Git directory | `checkpoints.jsonl` holds pending edit evidence, and `state.json` holds the last annotated commit | No |
 
-A note contains repository paths, line ranges, agent and model names, human identity tokens, session identifiers, timestamps, and blob IDs. It never contains prompts or transcripts.
+A note contains repository paths, line ranges, agent and model names, human identity tokens, session identifiers, timestamps, per-session line counts, and blob IDs. It never contains prompts or transcripts. [How capture works](/capture) shows a full note.
 
 ## Hooks it installs
 
-`install-hooks --git` adds a marked block to each Git hook below. Your own code in the same hook file keeps running. When the block changes an existing hook, the previous version is saved beside it as `<hook>.git-attributed.bak`.
+Setup adds a marked block to each Git hook below. Your own code in the same hook file keeps running. When the block changes an existing hook, the previous version is saved beside it as `<hook>.git-attributed.bak`.
 
 | Hook | Purpose |
 | --- | --- |
@@ -35,9 +35,7 @@ A note contains repository paths, line ranges, agent and model names, human iden
 | `reference-transaction` | Follows ref moves outside commits, such as `git reset` and `git stash` |
 | `pre-push` | Merges and pushes `refs/notes/attributed`. `--local-notes` skips it |
 
-Agent hooks go in each agent's own hook file: `.claude/settings.json`, `.factory/hooks.json`, `.codex/hooks.json`, `.github/hooks/git-attributed.json`, or `.devin/hooks.v1.json`. Attributed adds its entries beside any hooks already there and removes only those entries. It owns `.github/hooks/git-attributed.json` alone, so uninstall deletes that file. Pass `--user` to write your user-level config instead of the project's.
-
-Commit these files to share the hooks with your team. The Copilot file also runs in the Copilot coding agent, which reads `.github/hooks/` from the cloned repository.
+Agent hooks go in each agent's own hook file, listed in [Setup](/setup#agent-requirements). Attributed adds its entries beside any hooks already there and removes only those entries. It owns `.github/hooks/git-attributed.json` alone, so uninstall deletes that file.
 
 ## Use plain Git
 

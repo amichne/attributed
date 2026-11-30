@@ -20,9 +20,11 @@ printf 'def add(a, b):\n    return a + b\n' >math.py
 git add math.py
 git commit -qm "Add add" >/dev/null
 
-# Claude Code adds mul(). Its PostToolUse hook records this checkpoint.
+# Claude Code adds mul(). Its PostToolUse hook records this checkpoint. The
+# hook ignores payloads without transcript_path, which Claude Code always
+# sends, because Copilot and Devin run the same hook file without it.
 printf 'def add(a, b):\n    return a + b\n\ndef mul(a, b):\n    return a * b\n' >math.py
-printf '%s' '{"session_id":"demo","tool_name":"Edit","tool_input":{"file_path":"math.py"},"model":"claude-opus-5-5"}' |
+printf '%s' '{"session_id":"demo","transcript_path":"","hook_event_name":"PostToolUse","tool_name":"Edit","tool_input":{"file_path":"math.py"},"model":"claude-opus-5-5"}' |
   git attributed checkpoint claude --type ai --hook-input stdin
 
 cat >"$work/env.sh" <<EOF

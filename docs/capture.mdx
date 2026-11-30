@@ -1,0 +1,89 @@
+---
+title: "How capture works"
+sidebarTitle: "How capture works"
+description: "How Attributed turns agent hook events into line-level attribution, and what each note records."
+keywords:
+  - "attribution"
+  - "agent hooks"
+  - "git notes"
+  - "provenance"
+---
+
+Attributed records what the agent reports about its own edits, at the moment it makes them. It never guesses from code style, commit messages, or a model's judgment. The same edits and commit always produce the same note.
+
+## The flow
+
+<Steps>
+  <Step title="The agent reports the edit">
+    Each supported agent calls a hook before and after a file edit or shell command. The hook event names the tool, the files, the session, and usually the model. Attributed reads it from stdin.
+  </Step>
+  <Step title="Attributed snapshots the file">
+    Before the edit, the file is stored as a Git blob: that is the human baseline. After the edit, the new content is stored again. Both snapshots and the event metadata are appended to a local checkpoint log in the Git directory.
+  </Step>
+  <Step title="The commit is annotated">
+    After Git records the commit, the `post-commit` hook replays the pending checkpoints against the committed blobs. Lines that match an agent snapshot are attributed to that agent session. Lines a person changed afterward become human overrides. Everything else belongs to the commit author.
+  </Step>
+  <Step title="The note travels with the commit">
+    The result is written to `refs/notes/attributed`. The `pre-push` hook shares it with the remote you push to, and rewrite hooks carry it through amend, rebase, reset, and stash.
+  </Step>
+</Steps>
+
+When a hook event leaves out the model, Attributed reads the model name from the agent's local session transcript. It reads only that field and stores nothing else from the transcript.
+
+## What a note records
+
+This note comes from the demo: Ada wrote `add()`, then Claude Code added `mul()`.
+
+```json
+{
+  "version": 4,
+  "files": {
+    "math.py": {
+      "blob": "d32f681bf066aa243b67cc8172887b2b18aac117",
+      "ranges": [
+        { "start": 1, "end": 2, "author": "human", "identity": "ada" },
+        {
+          "start": 3, "end": 5, "author": "ai",
+          "agent": "claude", "model": "claude-opus-5-5",
+          "session": "demo", "ts": "2026-11-30T14:33:51.164033Z"
+        }
+      ]
+    }
+  },
+  "sessions": {
+    "claude::demo": {
+      "agent": "claude", "model": "claude-opus-5-5",
+      "first_ts": "2026-11-30T14:33:51.164033Z",
+      "last_ts": "2026-11-30T14:33:51.164033Z",
+      "added": 3, "deleted": 0, "accepted": 3, "overridden": 0
+    }
+  }
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `files.<path>.blob` | The committed blob the ranges describe. `verify` checks it against the commit. |
+| `ranges[].author` | `human`, `ai`, or `human-override` for an AI line a person then changed |
+| `ranges[].identity` | Short identity token of the human author |
+| `agent`, `model`, `session`, `ts` | The agent session that wrote the lines, as reported by its hook |
+| `sessions[].added`, `deleted` | Lines the session added and removed in this commit |
+| `sessions[].accepted`, `overridden` | Of the session's lines, how many were committed as written and how many a person changed |
+
+Notes never contain prompts, responses, or transcripts.
+
+## Reading attribution
+
+```bash
+git attributed blame path/to/file          # label every line
+git attributed blame --json path/to/file   # the same, as JSON
+git attributed verify                      # check notes against commit content
+git attributed verify main~20..main --deep # check a range, reading every blob
+git attributed status                      # pending checkpoints and annotation state
+```
+
+`git attributed export --format agent-trace` and `--format gitai` convert a commit's note for other tools. `git attributed import` brings in Git AI and git-byline notes.
+
+## Where evidence runs out
+
+Attribution is only as complete as the hooks that ran. Edits made outside a hooked agent, or on a machine without Attributed, carry no agent evidence and count as the commit author's. Notes are self-reported by local hooks and are not signed. [What you can rely on](/safety) lists every known limit.
