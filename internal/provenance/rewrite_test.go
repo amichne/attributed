@@ -2,6 +2,7 @@ package provenance
 
 import (
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -225,12 +226,12 @@ func TestPostRewriteConflictResolvedHeadClearsBoundary(t *testing.T) {
 	}
 
 	// The feature commit replays onto a conflicting base and the conflict
-	// is resolved with content that matches neither side, so no source
-	// blob from the feature note survives on the rewritten commit.
+	// is resolved by deleting the file, so no path from the feature note
+	// survives on the rewritten commit.
 	git(t, root, "checkout", "-q", "-b", "other", base)
 	write(t, root, "file.txt", "alpha\nbeta-other\ngamma\n")
 	commit(t, root, "other")
-	write(t, root, "file.txt", "alpha\nbeta-resolved\ngamma\n")
+	git(t, root, "rm", "-q", "file.txt")
 	resolved := commit(t, root, "resolved")
 
 	result, err := HandlePostRewrite(repo, strings.NewReader(feature+" "+resolved+"\n"))
@@ -964,8 +965,81 @@ func TestPostMergeLeavesMergeResolutionToAnnotate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if note.Files["side.txt"].Ranges[0].Author != model.AuthorUntracked {
-		t.Fatalf("merge side ranges = %+v", note.Files["side.txt"].Ranges)
+	// The merge takes side.txt from its second parent, whose note gives it
+	// to the committer.
+	if ranges := note.Files["side.txt"].Ranges; len(ranges) != 1 ||
+		ranges[0].Author != model.AuthorHuman || ranges[0].Identity != "test" {
+		t.Fatalf("merge side ranges = %+v", ranges)
+	}
+}
+
+// A rebase onto a base that changed the same file keeps both sides: the
+// lines the new base changed keep its attribution, and the lines the
+// rebased commit changed keep the old commit's.
+func TestPostRewriteKeepsLinesTheNewBaseChanged(t *testing.T) {
+	t.Parallel()
+	root := testRepo(t)
+	repo, err := gitcmd.Discover(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	human := func(identity string) model.Attribution {
+		return model.Attribution{Author: model.AuthorHuman, Identity: identity}
+	}
+	ai := model.Attribution{Author: model.AuthorAI, Agent: "claude", Model: "m", Session: "s1"}
+	noteFile := func(commit string, ranges ...model.Range) {
+		t.Helper()
+		blob, exists, err := repo.BlobID(commit, "file.txt")
+		if err != nil || !exists {
+			t.Fatalf("BlobID(%s) = %t, %v", commit, exists, err)
+		}
+		data, err := notes.Encode(model.Note{
+			Version: model.NoteVersion,
+			Files:   map[string]model.NoteFile{"file.txt": {Blob: blob, Ranges: ranges}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := repo.WriteNote(commit, data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(t, root, "file.txt", "one\ntwo\nthree\nfour\nfive\n")
+	base := commit(t, root, "base")
+	noteFile(base, model.Range{Start: 1, End: 5, Attribution: human("base")})
+	write(t, root, "file.txt", "one-upstream\ntwo\nthree\nfour\nfive\n")
+	upstream := commit(t, root, "upstream")
+	noteFile(upstream,
+		model.Range{Start: 1, End: 1, Attribution: human("upstream")},
+		model.Range{Start: 2, End: 5, Attribution: human("base")})
+	git(t, root, "checkout", "-q", "-b", "feature", base)
+	write(t, root, "file.txt", "one\ntwo\nthree\nfour\nfive-feature\n")
+	feature := commit(t, root, "feature")
+	noteFile(feature,
+		model.Range{Start: 1, End: 4, Attribution: human("base")},
+		model.Range{Start: 5, End: 5, Attribution: ai})
+	git(t, root, "checkout", "-q", "-b", "rebased", upstream)
+	git(t, root, "cherry-pick", feature)
+	rebased := strings.TrimSpace(git(t, root, "rev-parse", "HEAD"))
+
+	if _, err := HandlePostRewrite(repo, strings.NewReader(feature+" "+rebased+"\n")); err != nil {
+		t.Fatal(err)
+	}
+	data, found, err := repo.ReadNote(rebased)
+	if err != nil || !found {
+		t.Fatalf("rebased note = %t, %v", found, err)
+	}
+	note, err := notes.Decode(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []model.Range{
+		{Start: 1, End: 1, Attribution: human("upstream")},
+		{Start: 2, End: 4, Attribution: human("base")},
+		{Start: 5, End: 5, Attribution: ai},
+	}
+	if got := note.Files["file.txt"].Ranges; !reflect.DeepEqual(got, want) {
+		t.Fatalf("rebased ranges = %+v, want %+v", got, want)
 	}
 }
 

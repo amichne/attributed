@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -166,6 +167,14 @@ func reprojectNotes(
 	var err error
 	result := RewriteResult{Mapped: len(mapping.Pairs)}
 	sources := make(map[string]map[string][]engine.Snapshot)
+	// oldBases holds, per new commit and path, the content each source
+	// snapshot was built on: the path's blob at the old commit's parent.
+	oldBases := make(map[string]map[string][]string)
+	newParents := make(map[string]string)
+	// newCommits keeps the order of the mapping, which lists rewritten
+	// commits oldest first, so a parent's note is written before its child
+	// reads it.
+	var newCommits []string
 	sessions := make(map[string]map[string]model.NoteSession)
 	incomplete := make(map[string]bool)
 	noteCache := make(map[string]struct {
@@ -214,10 +223,15 @@ func reprojectNotes(
 				fmt.Sprintf("skipped unrelated rewrite mapping from %s", pair.Old))
 			continue
 		}
-		if _, commitErr := repo.Parents(pair.Old); commitErr != nil {
+		oldParents, commitErr := repo.Parents(pair.Old)
+		if commitErr != nil {
 			result.Warnings = append(result.Warnings,
 				fmt.Sprintf("skipped rewrite mapping from non-commit %s", pair.Old))
 			continue
+		}
+		oldParent := ""
+		if len(oldParents) > 0 {
+			oldParent = oldParents[0]
 		}
 		note := cached.note
 		parent, err := repo.Parent(pair.New)
@@ -230,6 +244,9 @@ func reprojectNotes(
 		}
 		if sources[pair.New] == nil {
 			sources[pair.New] = make(map[string][]engine.Snapshot)
+			oldBases[pair.New] = make(map[string][]string)
+			newParents[pair.New] = parent
+			newCommits = append(newCommits, pair.New)
 		}
 		if sessions[pair.New] == nil {
 			sessions[pair.New] = make(map[string]model.NoteSession)
@@ -276,17 +293,27 @@ func reprojectNotes(
 			if err != nil {
 				return RewriteResult{}, fmt.Errorf("decode source snapshot %s:%s: %w", pair.Old, path, err)
 			}
+			oldBase := ""
+			if oldParent != "" {
+				blob, exists, err := repo.BlobID(oldParent, path)
+				if err != nil {
+					return RewriteResult{}, fmt.Errorf("read source base blob %s:%s: %w", oldParent, path, err)
+				}
+				if exists {
+					oldBase = blob
+				}
+			}
 			sources[pair.New][targetPath] = append(sources[pair.New][targetPath], source)
+			oldBases[pair.New][targetPath] = append(oldBases[pair.New][targetPath], oldBase)
 		}
 	}
 
 	matcherBudget := engine.NewMatcherBudget(maxRewriteMatcherCells)
-	newCommits := make([]string, 0, len(sources))
-	for commit := range sources {
-		newCommits = append(newCommits, commit)
-	}
-	sort.Strings(newCommits)
+	finder := notes.NewFinder(repo)
 	for _, commit := range newCommits {
+		if len(sources[commit]) == 0 {
+			continue
+		}
 		note := model.Note{
 			Version:  model.NoteVersion,
 			Files:    make(map[string]model.NoteFile),
@@ -315,8 +342,18 @@ func reprojectNotes(
 				}
 				return RewriteResult{}, fmt.Errorf("read rewritten content %s:%s: %w", commit, path, err)
 			}
+			layers := sources[commit][path]
+			base, found, baseWarnings, err := rewrittenBase(
+				repo, finder, readBlob, newParents[commit], path, oldBases[commit][path])
+			result.Warnings = append(result.Warnings, baseWarnings...)
+			if err != nil {
+				return RewriteResult{}, fmt.Errorf("read rewritten base %s:%s: %w", commit, path, err)
+			}
+			if found {
+				layers = append(layers[:len(layers):len(layers)], base)
+			}
 			projected, err := engine.ProjectLayeredWithBudget(
-				sources[commit][path],
+				layers,
 				content,
 				model.Attribution{Author: model.AuthorUntracked},
 				matcherBudget,
@@ -370,10 +407,57 @@ func reprojectNotes(
 		if err := repo.WriteNote(commit, data); err != nil {
 			return RewriteResult{}, fmt.Errorf("write rewritten note %s: %w", commit, err)
 		}
+		finder.Remember(commit, note)
 		result.Written++
 		completed[commit] = true
 	}
 	return result, nil
+}
+
+// rewrittenBase returns the attribution of path at the rewritten commit's
+// parent, for the lines that the new base changed and the source snapshots
+// therefore cannot explain, such as lines the main branch changed alongside
+// a squashed pull request. Lines the rewritten commit leaves as its parent
+// had them keep the parent's attribution, as annotate gives them. When the
+// parent holds the same content every source snapshot was built on, the
+// sources already carry that attribution and no base is returned. A base
+// without a note, or too large to read, is skipped and its lines stay
+// untracked.
+func rewrittenBase(
+	repo *gitcmd.Repo,
+	finder *notes.Finder,
+	readBlob func(string) ([]byte, error),
+	parent, path string,
+	oldBases []string,
+) (engine.Snapshot, bool, []string, error) {
+	if parent == "" {
+		return engine.Snapshot{}, false, nil, nil
+	}
+	blob, exists, err := repo.BlobID(parent, path)
+	if err != nil || !exists {
+		return engine.Snapshot{}, false, nil, err
+	}
+	if !slices.ContainsFunc(oldBases, func(oldBase string) bool { return oldBase != blob }) {
+		return engine.Snapshot{}, false, nil, nil
+	}
+	note, found, warnings, err := finder.Find(parent, path, blob)
+	if err != nil || !found {
+		return engine.Snapshot{}, false, warnings, err
+	}
+	content, err := readBlob(blob)
+	if err != nil {
+		if errors.Is(err, errRewriteBudget) {
+			return engine.Snapshot{}, false, append(warnings,
+				fmt.Sprintf("skipped base attribution %s:%s: %v", parent, path, err)), nil
+		}
+		return engine.Snapshot{}, false, warnings, err
+	}
+	snapshot, err := engine.NewSnapshot(content, note.Files[path].Ranges)
+	if err != nil {
+		return engine.Snapshot{}, false, append(warnings,
+			fmt.Sprintf("skipped base attribution %s:%s: %v", parent, path, err)), nil
+	}
+	return snapshot, true, warnings, nil
 }
 
 // remapRewriteState moves the annotation boundary, pending base, and
@@ -739,6 +823,13 @@ func validCherryPickSource(repo *gitcmd.Repo, source, head string) (bool, string
 	return true, "", nil
 }
 
+// rewrittenPath finds where the rewritten commit keeps a path that the old
+// commit's note covers: the target of a rename, the same path when the
+// rewritten commit changes it, or the same path holding the same content.
+// A path the rewritten commit changes may hold other content than the old
+// commit had, as after a rebase onto a base that changed the same file;
+// projection keeps the lines that still match and leaves the rest to the
+// new base.
 func rewrittenPath(
 	repo *gitcmd.Repo,
 	commit, oldPath, sourceBlob string,
@@ -747,6 +838,11 @@ func rewrittenPath(
 	for _, change := range changes {
 		if change.OldPath == oldPath && change.Status != 'D' {
 			return change.Path, true, nil
+		}
+	}
+	for _, change := range changes {
+		if change.OldPath == "" && change.Path == oldPath && change.Status != 'D' {
+			return oldPath, true, nil
 		}
 	}
 	targetBlob, exists, err := repo.BlobID(commit, oldPath)

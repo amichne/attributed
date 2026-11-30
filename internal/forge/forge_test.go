@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -71,6 +72,15 @@ func commitLines(t *testing.T, repo *gitcmd.Repo, root string, lines []string, a
 // way a forge does for method, without writing any note.
 func mergedRepo(t *testing.T, method string) (*gitcmd.Repo, string, string, string) {
 	t.Helper()
+	return buildMergedRepo(t, method, false)
+}
+
+// teammateLine is the line main gains while the pull request is open, in a
+// commit whose note gives it to a teammate.
+const teammateLine = "teammate line"
+
+func buildMergedRepo(t *testing.T, method string, mainMoves bool) (*gitcmd.Repo, string, string, string) {
+	t.Helper()
 	root := t.TempDir()
 	git(t, root, "init", "-q", "-b", "main")
 	git(t, root, "config", "user.name", "Forge Test")
@@ -84,6 +94,13 @@ func mergedRepo(t *testing.T, method string) (*gitcmd.Repo, string, string, stri
 	commitLines(t, repo, root, []string{"human base", "ai one"}, true)
 	source := commitLines(t, repo, root, []string{"human base", "ai one", "ai two"}, true)
 	git(t, root, "switch", "-q", "main")
+	if mainMoves {
+		moved := commitLines(t, repo, root, []string{teammateLine, "human base"}, false)
+		writeNote(t, repo, moved, []model.Range{
+			{Start: 1, End: 1, Attribution: model.Attribution{Author: model.AuthorHuman, Identity: "teammate"}},
+			{Start: 2, End: 2, Attribution: model.Attribution{Author: model.AuthorHuman, Identity: "dev"}},
+		})
+	}
 	switch method {
 	case ModeSquash:
 		git(t, root, "merge", "-q", "--squash", "feature")
@@ -100,6 +117,24 @@ func mergedRepo(t *testing.T, method string) (*gitcmd.Repo, string, string, stri
 		git(t, root, "merge", "-q", "--no-ff", "-m", "Merge pull request #1", "feature")
 	}
 	return repo, root, source, git(t, root, "rev-parse", "HEAD")
+}
+
+func writeNote(t *testing.T, repo *gitcmd.Repo, commit string, ranges []model.Range) {
+	t.Helper()
+	blob, exists, err := repo.BlobID(commit, "app.txt")
+	if err != nil || !exists {
+		t.Fatalf("BlobID(%s) = %t, %v", commit, exists, err)
+	}
+	data, err := notes.Encode(model.Note{
+		Version: model.NoteVersion,
+		Files:   map[string]model.NoteFile{"app.txt": {Blob: blob, Ranges: ranges}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.WriteNote(commit, data); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func readNote(t *testing.T, repo *gitcmd.Repo, commit string) model.Note {
@@ -150,6 +185,53 @@ func TestReconstructDetectsEachMergeMethod(t *testing.T) {
 			assertAILines(t, readNote(t, repo, target))
 			if _, err := os.Stat(filepath.Join(repo.GitDir, "attributed", "state.json")); !os.IsNotExist(err) {
 				t.Fatalf("Reconstruct touched worktree state: %v", err)
+			}
+		})
+	}
+}
+
+// While the pull request was open, main added a line next to the lines the
+// pull request changed. The commits GitHub creates hold both, and the
+// teammate's line keeps the attribution main's note gave it.
+func TestReconstructKeepsLinesMainChangedAlongside(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		method        string
+		targetCommits int
+	}{
+		{ModeSquash, 1},
+		{ModeRebase, 2},
+		{ModeMerge, 1},
+	} {
+		test := test
+		t.Run(test.method, func(t *testing.T) {
+			t.Parallel()
+			repo, root, source, target := buildMergedRepo(t, test.method, true)
+			result, err := Reconstruct(repo, Options{Source: source, Target: target})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result.Mode != test.method || result.Written != test.targetCommits {
+				t.Fatalf("Reconstruct() = %+v", result)
+			}
+			want := []model.Range{
+				{Start: 1, End: 1, Attribution: model.Attribution{Author: model.AuthorHuman, Identity: "teammate"}},
+				{Start: 2, End: 2, Attribution: model.Attribution{Author: model.AuthorHuman, Identity: "dev"}},
+				{Start: 3, End: 4, Attribution: model.Attribution{
+					Author: model.AuthorAI, Agent: "claude", Model: "forge-model", Session: "s1",
+				}},
+			}
+			if got := readNote(t, repo, target).Files["app.txt"].Ranges; !reflect.DeepEqual(got, want) {
+				t.Fatalf("target ranges = %+v, want %+v", got, want)
+			}
+			if test.method != ModeRebase {
+				return
+			}
+			// The first rebased commit's note is written in the same run, and
+			// the second one builds on it.
+			first := readNote(t, repo, git(t, root, "rev-parse", target+"~1")).Files["app.txt"].Ranges
+			if !reflect.DeepEqual(first, []model.Range{want[0], want[1], {Start: 3, End: 3, Attribution: want[2].Attribution}}) {
+				t.Fatalf("first rebased commit ranges = %+v", first)
 			}
 		})
 	}
