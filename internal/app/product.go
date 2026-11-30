@@ -410,6 +410,12 @@ func runInstallHooks(env *Env, command *command, args []string) (int, error) {
 	if err != nil {
 		return operationalError(env, command.name, err)
 	}
+	writeInstallResult(env, options, result)
+	return ExitSuccess, nil
+}
+
+// writeInstallResult reports the files an install changed.
+func writeInstallResult(env *Env, options hooks.Options, result hooks.Result) {
 	for _, path := range result.Changed {
 		fmt.Fprintf(env.Stdout, "updated %s\n", path)
 	}
@@ -422,7 +428,6 @@ func runInstallHooks(env *Env, command *command, args []string) (int, error) {
 	if options.Git && !options.LocalNotes {
 		fmt.Fprintln(env.Stdout, "attribution notes will be pushed automatically")
 	}
-	return ExitSuccess, nil
 }
 
 // runUninstall removes managed hooks.

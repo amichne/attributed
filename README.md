@@ -30,16 +30,16 @@ Git runs the binary as `git attributed`. Release archives and their checksums ar
 ## Quick start
 
 ```bash
-git attributed install-hooks --agent claude --git
+git attributed setup
 ```
 
-Work with Claude Code as usual and commit. Then:
+Setup starts with every agent hook and the Git hooks selected. In a terminal, use the arrow keys and space to change the selection, then confirm. In scripts and CI, or with `--yes`, it installs the selection without asking. Work with your agent as usual and commit. Then:
 
 ```bash
 git attributed blame path/to/file
 ```
 
-`--agent` also takes `droid` (Factory), `codex`, `copilot`, `devin`, a comma-separated list such as `claude,copilot`, or `all`. For other agents, see [`marketplace/harness`](marketplace/harness/README.md). Add `--local-notes` to keep notes out of your pushes.
+`--agent` narrows what starts selected: `claude`, `droid` (Factory), `codex`, `copilot`, `devin`, a comma-separated list such as `claude,copilot`, `all`, or `none`. For example, `git attributed setup --yes --agent claude` installs only the Claude Code and Git hooks. For other agents, see [`marketplace/harness`](marketplace/harness/README.md). Add `--local-notes` to keep notes out of your pushes.
 
 ## What you can rely on
 
