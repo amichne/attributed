@@ -32,7 +32,7 @@ A teammate may clone a repository whose `.claude/settings.json` includes Attribu
 
 When the binary returns, the next commit resumes annotation. It prints `resuming attribution after commits that were not annotated` once. Lines that passed through the unannotated commits show as `untracked`.
 
-Git hooks call the binary by its absolute path. If you move or reinstall it somewhere else, rerun `git attributed install-hooks` so the hooks find it again.
+Git hooks call the binary by its absolute path. If you move or reinstall it somewhere else, rerun `git attributed setup` with the same selection so the hooks find it again.
 
 ## Where it stops on purpose
 

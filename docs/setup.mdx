@@ -1,0 +1,99 @@
+---
+title: "Setup"
+sidebarTitle: "Setup"
+description: "Install Attributed, choose agent and Git hooks, and meet each agent's requirements."
+keywords:
+  - "install"
+  - "setup"
+  - "homebrew"
+  - "agent hooks"
+---
+
+## Install
+
+```bash
+brew install amichne/tap/git-attributed
+```
+
+Or build it with Go 1.24 or later and put `$(go env GOPATH)/bin`, or `$(go env GOBIN)` if you set it, on `PATH`:
+
+```bash
+go install github.com/amichne/attributed/cmd/git-attributed@latest
+```
+
+Git runs the binary as `git attributed`. Each release archive includes `LICENSE` and `LICENSE.upstream`. Every release publishes `checksums.txt` and a build provenance attestation that `gh attestation verify <archive> --repo amichne/attributed` checks.
+
+### Install through a Homebrew mirror
+
+The tap ships a cask that downloads one file: the release archive for your platform, pinned by SHA-256. To install without reaching GitHub, mirror two things:
+
+| Mirror | Of |
+| --- | --- |
+| A Git repository | `https://github.com/amichne/homebrew-tap.git` |
+| A file proxy with the same layout | `https://github.com/amichne/attributed/releases/download` |
+
+Then tap the Git mirror and point the cask at the file proxy:
+
+```bash
+brew tap amichne/tap https://git.example.internal/mirrors/amichne/homebrew-tap.git
+export HOMEBREW_GIT_ATTRIBUTED_URL_ROOT=https://artifacts.example.internal/github-releases/amichne/attributed/releases/download
+brew install amichne/tap/git-attributed
+```
+
+With the variable set, Homebrew fetches `<root>/v0.1.0/git-attributed_v0.1.0_darwin_arm64.tar.gz` and never falls back to GitHub; the checksum in the cask still has to match. `HOMEBREW_ARTIFACT_DOMAIN` does not cover this cask, because Homebrew rewrites only bottle downloads with it.
+
+## Choose hooks
+
+Run setup from the repository:
+
+```bash
+git attributed setup
+```
+
+Every agent and the Git hooks start selected. Setup does not inspect your machine to guess which agents you use. In a terminal, move with the arrow keys or `j` and `k`, toggle with space, and press Enter. Setup then asks where agent hooks go and whether to push notes, prints the equivalent non-interactive command, and confirms before writing. `q` or Ctrl-C leaves without changes.
+
+When stdin or stderr is not a terminal, or with `--yes`, setup installs from the flags without prompting:
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `--agent` | `all` | `claude`, `droid`, `codex`, `copilot`, `devin`, a comma-separated list, `all`, or `none` |
+| `--git` | `true` | `--git=false` skips the Git hooks |
+| `--user` / `--project` | `--project` | Write agent hooks to user-level or repository settings |
+| `--local-notes` | off | Keep notes local; skip the `pre-push` hook |
+| `--yes` | off | Skip prompts on a terminal |
+
+```bash
+git attributed setup --yes --agent claude,codex --local-notes
+```
+
+`git attributed install-hooks` takes the same flags for exact installs, defaults to `--agent claude,droid` without Git hooks, and adds `--template` to manage the Git template directory so every new clone is attributed. `git attributed uninstall` removes only what these commands added.
+
+## Agent requirements
+
+| Agent | `--agent` | Project hook file | Before the hooks run |
+| --- | --- | --- | --- |
+| Claude Code | `claude` | `.claude/settings.json` | Nothing |
+| Factory | `droid` | `.factory/hooks.json` | Nothing |
+| Codex | `codex` | `.codex/hooks.json` | Trust the project, then approve the hooks in `/hooks` |
+| GitHub Copilot CLI and VS Code | `copilot` | `.github/hooks/git-attributed.json` | Trust the folder; in VS Code, enable `chat.useHooks` |
+| Devin CLI | `devin` | `.devin/hooks.v1.json` | Nothing documented |
+
+With `--user`, the files are `~/.claude/settings.json`, `~/.factory/hooks.json`, `$CODEX_HOME/hooks.json`, `$COPILOT_HOME/hooks/git-attributed.json`, and `~/.config/devin/config.json`. Commit the project files to share the hooks with your team. The Copilot file also runs in the Copilot coding agent, which reads `.github/hooks/` from the cloned repository.
+
+The Claude Code, Factory, Codex, and Copilot hooks were tested against real sessions. The Devin hooks follow Devin's documentation. Copilot sends no model name, so its lines read `ai:copilot/unknown`. VS Code's agent runs the Copilot hooks, so its edits are recorded as Copilot's.
+
+Copilot, VS Code, and Devin also run the hooks in `.claude/settings.json`. The Claude Code hook ignores their events, so each edit is recorded once, by its own agent.
+
+If an older setup copied `.github/hooks/git-attributed-vscode.json`, Copilot CLI runs it too and it blocks Copilot's edits. Installing the Copilot hooks removes Attributed's entries from it, and `git attributed status` warns while they remain.
+
+## Agent plugins and other agents
+
+The Claude Code, Factory, and Gemini CLI packages each provide `/git-attributed-setup`. Run it from the repository, then restart the agent.
+
+| Agent | Package |
+| --- | --- |
+| Claude Code | [Claude Code marketplace](https://github.com/amichne/attributed/tree/harness/claude) |
+| Factory | [Factory marketplace](https://github.com/amichne/attributed/tree/harness/factory) |
+| Gemini CLI | [Gemini CLI extension](https://github.com/amichne/attributed/tree/harness/gemini) |
+
+For Cursor, Windsurf, Grok, OpenCode, and Gemini CLI, copy the hook file from the [agent setup guide](https://github.com/amichne/attributed/tree/main/marketplace/harness), then install the Git hooks with `git attributed setup --yes --agent none`.
