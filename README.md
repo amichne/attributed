@@ -78,9 +78,10 @@ jobs:
 ```bash
 go test ./...
 go build -o git-attributed ./cmd/git-attributed && ATTRIBUTED_BIN=./git-attributed bash scripts/smoke.sh
+zizmor .
 ```
 
-Pull request titles follow [Conventional Commits](https://www.conventionalcommits.org/). [release-please](https://github.com/googleapis/release-please) turns them into a release pull request; merging it publishes the release, and GoReleaser builds the archives and updates the Homebrew cask. `bash scripts/cask-smoke.sh` installs that cask from a local mirror.
+Pull request titles follow [Conventional Commits](https://www.conventionalcommits.org/). [release-please](https://github.com/googleapis/release-please) turns them into a release pull request; merging it publishes the release, GoReleaser builds the archives and updates the Homebrew cask, and the release workflow then moves this repository's own attribution workflow to the new action release. `bash scripts/cask-smoke.sh` installs that cask from a local mirror.
 
 `marketplace/` and `commands/` are generated from `integrations/`; see the [projection guide](tools/projection/README.md). `vhs docs/assets/blame.tape` re-records the demo.
 

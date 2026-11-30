@@ -9,10 +9,13 @@ inputs:
 runs:
   using: composite
   steps:
+    # The variables and paths come from the checked-in, checksum-pinned
+    # toolchain.json, and no caller runs on pull_request_target or
+    # workflow_run, so they never carry another repository's input.
     - shell: bash
       env:
         PROFILE: ${{ inputs.profile }}
-      run: |
+      run: | # zizmor: ignore[github-env]
         python3 tools/toolchain/toolchain.py fetch --profile "$PROFILE"
         python3 tools/toolchain/toolchain.py env --profile "$PROFILE" >> "$GITHUB_ENV"
         python3 tools/toolchain/toolchain.py paths --profile "$PROFILE" >> "$GITHUB_PATH"

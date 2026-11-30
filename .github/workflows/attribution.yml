@@ -2,9 +2,9 @@ name: Attribution
 
 # Writes attribution notes for the commits GitHub creates when it merges a
 # pull request. This repository runs the published action, as users do.
-# The version is bumped by hand after each release: release-please would
-# bump it in the release pull request, whose own merge runs before the
-# release exists.
+# The release workflow's action-pin job moves the version after each release
+# is published: release-please would bump it in the release pull request,
+# whose own merge runs before the release exists.
 
 on:
   pull_request:

@@ -1,0 +1,16 @@
+# zizmor audits the workflows and actions in CI (the Workflow security job).
+# https://docs.zizmor.sh/configuration/
+rules:
+  unpinned-uses:
+    config:
+      policies:
+        # The attribution workflow runs this repository's own action by its
+        # release tag, as the docs tell users to. Releases are immutable, and
+        # the release workflow moves the tag only after installing that
+        # release and verifying its attestation.
+        amichne/attributed: ref-pin
+        "*": hash-pin
+  self-repository:
+    # Local action paths run the copy at the checked-out commit, which is
+    # what these jobs need.
+    disable: true
