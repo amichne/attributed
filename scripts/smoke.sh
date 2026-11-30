@@ -424,6 +424,9 @@ forge_merge_case() {
   out="$(git -C "$dev" pull -q --ff-only 2>&1)" || fail "$method: dev pull: $out"
   git -C "$dev" notes --ref=attributed show "$target" >/dev/null 2>&1 ||
     fail "$method: pull did not fetch the merge's note"
+  if grep -q "skipped annotate" <<<"$out"; then
+    fail "$method: pull warned about notes it had fetched: $out"
+  fi
   printf 'human three\n' >>"$dev/app.txt"
   git -C "$dev" commit -qam "human three" || fail "$method: commit after pull"
   local blame

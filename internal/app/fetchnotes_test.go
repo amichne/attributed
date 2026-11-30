@@ -1,6 +1,7 @@
 package app
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -31,6 +32,21 @@ func TestFetchNotesCommand(t *testing.T) {
 	code, _, stderr, err = appRun(root, zeroAppTime(), nil, "fetch-notes", "--remote", "missing")
 	if code != ExitFailure || err == nil || !strings.Contains(stderr, "fetch attribution notes from missing") {
 		t.Fatalf("fetch-notes --remote missing = %d, %q, %v", code, stderr, err)
+	}
+	// A remote nobody has pushed notes to yet is not a failure, and the
+	// hooks' form says nothing about it.
+	remote := filepath.Join(t.TempDir(), "remote.git")
+	appGit(t, root, "init", "-q", "--bare", "-b", "main", remote)
+	appGit(t, root, "remote", "add", "origin", remote)
+	appGit(t, root, "push", "-q", "-u", "origin", "main")
+	code, stdout, stderr, err = appRun(root, zeroAppTime(), nil, "fetch-notes", "--if-missing")
+	if code != ExitSuccess || err != nil || stdout != "" || stderr != "" {
+		t.Fatalf("fetch-notes --if-missing without remote notes = %d, %q, %q, %v", code, stdout, stderr, err)
+	}
+	code, stdout, stderr, err = appRun(root, zeroAppTime(), nil, "fetch-notes")
+	if code != ExitSuccess || err != nil || stderr != "" ||
+		stdout != "git-attributed: origin has no attribution notes yet\n" {
+		t.Fatalf("fetch-notes without remote notes = %d, %q, %q, %v", code, stdout, stderr, err)
 	}
 	code, stdout, _, err = appRun(root, zeroAppTime(), nil, "fetch-notes", "--help")
 	if code != ExitSuccess || err != nil || !strings.Contains(stdout, "Usage: git-attributed fetch-notes") {

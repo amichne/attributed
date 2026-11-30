@@ -67,8 +67,19 @@ func runFastForwardHooks(t *testing.T, repo *gitcmd.Repo, old, tip string) Rewri
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !result.Skipped || len(result.Warnings) != 1 || !strings.Contains(result.Warnings[0], "fast-forwarded") {
+	// Only a tip without a note needs the fetch hint.
+	_, noted, err := repo.ReadNote(tip)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.Skipped {
 		t.Fatalf("annotate after fast-forward = %+v, want skipped", result)
+	}
+	if noted && len(result.Warnings) != 0 {
+		t.Fatalf("annotate after fast-forward to a noted tip = %+v, want no warning", result)
+	}
+	if !noted && (len(result.Warnings) != 1 || !strings.Contains(result.Warnings[0], "git attributed fetch-notes")) {
+		t.Fatalf("annotate after fast-forward without a note = %+v, want the fetch hint", result)
 	}
 	return transaction
 }

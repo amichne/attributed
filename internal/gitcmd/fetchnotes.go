@@ -22,6 +22,10 @@ var networkVariables = map[string]bool{
 	"GIT_SSL_CAPATH":    true,
 }
 
+// ErrNoRemoteNotes reports a remote that has no refs/notes/attributed,
+// as before anyone pushed notes to it.
+var ErrNoRemoteNotes = errors.New("no attribution notes")
+
 // Upstream returns the remote and the commit that the current branch tracks.
 // found is false on a detached HEAD, on a branch without an upstream, and
 // for an upstream that is another local branch.
@@ -51,7 +55,7 @@ func (repo *Repo) Upstream() (remote, commit string, found bool, err error) {
 // pre-push hook: fetch.fsckObjects rejects malformed objects, the empty
 // --refmap keeps a configured notes refspec from overwriting local notes,
 // and --no-filter brings the note blobs into a partial clone. A remote
-// without attribution notes is an error.
+// without attribution notes returns ErrNoRemoteNotes.
 func (repo *Repo) FetchNotes(remote string) error {
 	if remote == "" || strings.HasPrefix(remote, "-") || strings.ContainsAny(remote, "\x00\n\r") {
 		return fmt.Errorf("invalid remote %q", remote)
@@ -77,6 +81,10 @@ func (repo *Repo) FetchNotes(remote string) error {
 	}
 	if err != nil {
 		message := strings.TrimSpace(stderr.String())
+		// LC_ALL=C keeps this message in English.
+		if strings.Contains(message, "couldn't find remote ref "+attributedNotesRef) {
+			return fmt.Errorf("%w on %s", ErrNoRemoteNotes, remote)
+		}
 		if message == "" {
 			message = err.Error()
 		}
