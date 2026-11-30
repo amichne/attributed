@@ -13,7 +13,7 @@ import (
 
 // actionVersion is the release of the GitHub Action that the setup
 // workflow runs. release-please moves it with each release.
-const actionVersion = "v0.3.0" // x-release-please-version
+const actionVersion = "v0.4.0" // x-release-please-version
 
 // workflowPath is where setup writes the workflow, relative to the
 // repository root.

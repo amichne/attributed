@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.4.0](https://github.com/amichne/attributed/compare/v0.3.0...v0.4.0) (2026-11-30)
+
+
+### Features
+
+* fetch notes after a pull and offer the workflow in setup ([#34](https://github.com/amichne/attributed/issues/34)) ([f6c3348](https://github.com/amichne/attributed/commit/f6c3348dc08a31db926b895d7127e9fddd86d589))
+
+
+### Bug Fixes
+
+* keep attribution for lines the new base changed ([#32](https://github.com/amichne/attributed/issues/32)) ([55e17db](https://github.com/amichne/attributed/commit/55e17db3e4fd06eba7dc905d9a8ca3190138e22c))
+
 ## [0.3.0](https://github.com/amichne/attributed/compare/v0.2.0...v0.3.0) (2026-11-30)
 
 
