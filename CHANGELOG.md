@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.1](https://github.com/amichne/attributed/compare/v0.4.0...v0.4.1) (2026-11-30)
+
+
+### Bug Fixes
+
+* drop fetch warnings that have nothing to report ([#36](https://github.com/amichne/attributed/issues/36)) ([49e4d0d](https://github.com/amichne/attributed/commit/49e4d0dd643d4867902a577944cd1e0bb1d0e84a))
+
 ## [0.4.0](https://github.com/amichne/attributed/compare/v0.3.0...v0.4.0) (2026-11-30)
 
 
