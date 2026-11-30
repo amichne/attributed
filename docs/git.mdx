@@ -43,6 +43,8 @@ GitHub creates squash commits, rebased commits, and merge commits on its own ser
 
 `git attributed setup --workflow` writes this workflow, and setup offers it on a terminal. Commit and push the file to turn it on.
 
+{/* x-release-please-start-version */}
+
 ```yaml .github/workflows/attribution.yml
 name: Attribution
 on:
@@ -58,8 +60,10 @@ jobs:
     if: github.event.pull_request.merged
     runs-on: ubuntu-latest
     steps:
-      - uses: amichne/attributed@v0.3.0
+      - uses: amichne/attributed@v0.4.0
 ```
+
+{/* x-release-please-end */}
 
 The action first ships in v0.3.0. Each run:
 

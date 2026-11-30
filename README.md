@@ -55,6 +55,7 @@ Notes are pushed with your commits. Add `--local-notes` to keep them on your mac
 
 If GitHub merges your pull requests with squash or rebase, add the GitHub Action so the commits GitHub creates get notes too:
 
+<!-- x-release-please-start-version -->
 ```yaml
 on:
   pull_request:
@@ -66,8 +67,9 @@ jobs:
     if: github.event.pull_request.merged
     runs-on: ubuntu-latest
     steps:
-      - uses: amichne/attributed@v0.3.0
+      - uses: amichne/attributed@v0.4.0
 ```
+<!-- x-release-please-end -->
 
 `git attributed setup --workflow` writes this file. [Merges on GitHub](https://attributed.michne.com/git#merges-on-github) covers what it checks and its inputs.
 
