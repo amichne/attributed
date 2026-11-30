@@ -11,10 +11,13 @@ import (
 )
 
 func main() {
+	interactive, terminal := app.DetectTerminal(os.Stdin, os.Stderr)
 	env := &app.Env{
-		Stdin:  os.Stdin,
-		Stdout: os.Stdout,
-		Stderr: os.Stderr,
+		Stdin:       os.Stdin,
+		Stdout:      os.Stdout,
+		Stderr:      os.Stderr,
+		Interactive: interactive,
+		Terminal:    terminal,
 	}
 	code, err := app.Run(os.Args[1:], env)
 	os.Exit(exitCode(code, err))

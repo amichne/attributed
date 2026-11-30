@@ -46,6 +46,16 @@ BIN="$(cd "$(dirname "$ATTRIBUTED_BIN")" && pwd)/$(basename "$ATTRIBUTED_BIN")"
 step "version"
 require "version" "$("$BIN" version)" "git-attributed"
 
+step "setup without a terminal installs every agent and Git hook"
+SETUP="$WORK/setup"
+git init -q -b main "$SETUP" || fail "git init setup"
+(cd "$SETUP" && "$BIN" setup </dev/null >/dev/null) || fail "setup"
+for hook in .claude/settings.json .factory/hooks.json .codex/hooks.json \
+  .github/hooks/git-attributed.json .devin/hooks.v1.json .git/hooks/post-commit .git/hooks/pre-push; do
+  [[ -f "$SETUP/$hook" ]] || fail "setup missing $hook"
+done
+require "setup rerun" "$(cd "$SETUP" && "$BIN" setup --yes </dev/null)" "hooks already installed"
+
 REPO="$WORK/repo"
 git init -q -b main "$REPO" || fail "git init"
 cd "$REPO"

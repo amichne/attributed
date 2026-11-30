@@ -48,13 +48,19 @@ Each archive includes `LICENSE` and `LICENSE.upstream`. Every release publishes 
 
 ## Quick start
 
-For Claude Code, install the agent and Git hooks from your repository:
+Install the agent and Git hooks from your repository:
 
 ```bash
-git attributed install-hooks --agent claude --git
+git attributed setup
 ```
 
-Let Claude Code edit a file, commit the change, then inspect the attribution:
+Setup lists every supported agent and the Git hooks, all selected. It does not look at your system to guess which agents you use. In a terminal, move with the arrow keys or `j` and `k`, press space to toggle a hook, and press Enter to continue. Setup then asks whether agent hooks go in the project or your user settings, whether to push attribution notes, and confirms before writing anything. Press `q` or Ctrl-C to leave without changes. It prints the equivalent command, such as `git attributed setup --yes --agent claude,codex`, for reuse in scripts.
+
+When stdin or stderr is not a terminal, or with `--yes`, setup installs without asking. The flags set the selection: `--agent` takes the values below and defaults to `all`, `--git=false` skips the Git hooks, `--user` writes user-level agent settings, and `--local-notes` turns off note sharing. In a terminal without cursor control, such as `TERM=dumb`, setup asks the same questions one line at a time.
+
+`git attributed install-hooks` remains available for exact, flag-only installs. It defaults to `--agent claude,droid` without the Git hooks, and it also manages the Git template directory with `--template`.
+
+Let your agent edit a file, commit the change, then inspect the attribution:
 
 ```bash
 git attributed blame path/to/file
@@ -65,7 +71,7 @@ By default, the Git pre-push hook shares attribution notes with the remote you p
 
 ## Supported agents
 
-`--agent` takes one agent, a comma-separated list such as `claude,copilot`, or `all`. Without it, `install-hooks` installs the Claude Code and Factory hooks.
+`--agent` takes one agent, a comma-separated list such as `claude,copilot`, `all`, or `none`. Without it, `setup` selects every agent and `install-hooks` installs the Claude Code and Factory hooks.
 
 | Agent | `--agent` | Hook file | Before the hooks run |
 | --- | --- | --- | --- |
