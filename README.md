@@ -22,7 +22,7 @@ Claude Code, Codex, Copilot, and the other supported agents call a hook before a
 
 Attribution comes from what the agent reported at edit time. Nothing is inferred from code style, commit messages, or a model, so the same edits and commit always produce the same note. Lines with no agent evidence belong to the commit author.
 
-| | |
+| Capability | What you get |
 | --- | --- |
 | Line-level attribution | Every line is human, AI with agent and model, or AI edited by a person |
 | Per-session metrics | Lines each agent session added, deleted, kept, and had overwritten |
