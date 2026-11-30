@@ -29,8 +29,8 @@ Setup adds a marked block to each Git hook below. Your own code in the same hook
 | Hook | Purpose |
 | --- | --- |
 | `post-commit` | Annotates the new commit |
-| `post-merge` | Annotates merge commits |
-| `post-rewrite` | Carries attribution through amend and rebase |
+| `post-merge` | Annotates merge commits, and fetches the notes of pulled commits |
+| `post-rewrite` | Carries attribution through amend and rebase, and fetches the notes of pulled commits |
 | `post-checkout` | Follows branch switches |
 | `reference-transaction` | Follows ref moves outside commits, such as `git reset` and `git stash` |
 | `pre-push` | Merges and pushes `refs/notes/attributed`. `--local-notes` skips it |
@@ -75,10 +75,10 @@ The pull request's own notes must be on GitHub, which the `pre-push` hook handle
 | `mode` | `auto` | `squash` or `rebase` to skip detection |
 | `verify-attestation` | `true` | `false` skips the attestation check; the checksum is always checked |
 
-After you pull a merged pull request, fetch the new notes before your next commit. Otherwise that commit marks the lines it inherits from the merge as `untracked`:
+A commit made on top of a pulled merge builds on that merge's note. So after `git pull`, the `post-merge` or `post-rewrite` hook fetches `refs/notes/attributed` from the branch's upstream remote when the pulled commit has no note yet. If the action had not finished when you pulled, the `post-commit` hook tries again before annotating, up to three times a minute apart. A commit that still finds no note marks the lines it inherits from the merge as `untracked`. `--local-notes` turns the fetch off, along with the push. To fetch by hand:
 
 ```bash
-git fetch origin refs/notes/attributed:refs/notes/attributed
+git attributed fetch-notes
 ```
 
 To do the same work by hand, for example for a merge that happened before you added the workflow, run `forge-merge` in a clone that has the pull request's commits and notes, then push the notes:

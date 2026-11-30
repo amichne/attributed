@@ -19,7 +19,7 @@ keywords:
 | Attribution never blocks an agent | Agent hooks report failures without stopping the tool. Copilot denies a tool call when a pre-tool hook fails, so Copilot checkpoints print the error and exit 0. |
 | Each agent records its own edits | Copilot and Devin also run `.claude/settings.json` hooks. The Claude Code hook skips their input, so their edits are never attributed to Claude Code. |
 | Readable without Attributed | Notes are plain Git notes. `git notes --ref=attributed show <commit>` works after uninstalling. |
-| No network of its own | The only network traffic is the pre-push hook fetching and pushing `refs/notes/attributed` to the remote you are already pushing to. `--local-notes` turns that off. |
+| No network of its own | The only network traffic is `refs/notes/attributed`. The pre-push hook fetches and pushes it to the remote you are already pushing to. After a pull, the hooks fetch it from the branch's upstream remote while the pulled commit has no note. `--local-notes` turns both off. |
 | No prompts or transcripts | Notes hold line ranges and metadata, never conversation content. |
 
 ## Without the binary

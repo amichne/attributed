@@ -164,6 +164,12 @@ func commands() []*command {
 			run:   runForgeMerge,
 		},
 		{
+			name:  "fetch-notes",
+			short: "fetch and merge attribution notes from a remote",
+			usage: fetchNotesUsage,
+			run:   runFetchNotes,
+		},
+		{
 			name:  "setup",
 			short: "choose and install agent and Git hooks",
 			usage: "Usage: git-attributed setup [--agent AGENTS] [--git=false] [--local-notes] [--user|--project] [--yes]\n\n" +
@@ -183,7 +189,8 @@ func commands() []*command {
 				"Merge managed hooks without replacing existing configuration.\n" +
 				"AGENTS is claude, droid, codex, copilot, or devin, a comma-separated\n" +
 				"list of them, all, or none. The default is claude,droid.\n" +
-				"Git hooks share attribution notes on push unless --local-notes is set.\n" +
+				"Git hooks push attribution notes, and fetch the notes of pulled commits,\n" +
+				"unless --local-notes is set.\n" +
 				"--template manages Git hooks in the git-attributed Git template\n" +
 				"directory, so every new git init and git clone is attributed.",
 			run: runInstallHooks,

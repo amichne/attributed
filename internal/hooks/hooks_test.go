@@ -611,18 +611,36 @@ func TestLocalNotesOptOut(t *testing.T) {
 	if _, err := os.Stat(prePush); err != nil {
 		t.Fatal(err)
 	}
+	fetchingHooks := []string{"post-commit", "post-merge", "post-rewrite"}
+	assertFetch := func(want bool) {
+		t.Helper()
+		for _, name := range fetchingHooks {
+			got := strings.Contains(string(mustRead(t, filepath.Join(root, ".git", "hooks", name))), fetchNotesSignature)
+			if got != want {
+				t.Fatalf("%s fetches notes = %t, want %t", name, got, want)
+			}
+		}
+	}
+	assertFetch(true)
+	// Without note sharing, the pre-push hook goes and the hooks that fetch
+	// notes after a pull stop fetching.
 	local := Options{Agent: "none", Git: true, LocalNotes: true}
-	if result, err := Install(root, local); err != nil || len(result.Changed) != 1 {
+	if result, err := Install(root, local); err != nil || len(result.Changed) != 4 {
 		t.Fatalf("Install(local) = %+v, %v", result, err)
 	}
 	if _, err := os.Stat(prePush); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("local notes left pre-push hook: %v", err)
 	}
+	assertFetch(false)
 	if result, err := Install(root, local); err != nil || len(result.Changed) != 0 {
 		t.Fatalf("second Install(local) = %+v, %v", result, err)
 	}
-	if result, err := Install(root, defaults); err != nil || len(result.Changed) != 1 {
+	if result, err := Install(root, defaults); err != nil || len(result.Changed) != 4 {
 		t.Fatalf("restore sharing = %+v, %v", result, err)
+	}
+	assertFetch(true)
+	if result, err := Uninstall(root, defaults); err != nil || len(result.Changed) != 6 {
+		t.Fatalf("Uninstall() = %+v, %v", result, err)
 	}
 }
 
@@ -777,8 +795,9 @@ func TestGitHookSafetyAndLinkedWorktree(t *testing.T) {
 		if err := os.WriteFile(path, []byte(original), 0o755); err != nil {
 			t.Fatal(err)
 		}
+		// Only the three hooks that fetched notes after a pull change.
 		result, err := Install(root, Options{Agent: "none", Git: true, LocalNotes: true})
-		if err != nil || len(result.Changed) != 0 {
+		if err != nil || len(result.Changed) != 3 {
 			t.Fatalf("Install(local notes) = %+v, %v", result, err)
 		}
 		if got := string(mustRead(t, path)); got != original {
