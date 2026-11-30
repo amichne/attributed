@@ -46,6 +46,14 @@ func runFetchNotes(env *Env, command *command, args []string) (int, error) {
 		Now:       time.Now(),
 	})
 	writeWarnings(env, result.Merge.Warnings)
+	if errors.Is(err, gitcmd.ErrNoRemoteNotes) {
+		// Before anyone pushes notes there is nothing to fetch, which a
+		// hook need not mention.
+		if !*ifMissing {
+			fmt.Fprintf(env.Stdout, "git-attributed: %s has no attribution notes yet\n", result.Remote)
+		}
+		return ExitSuccess, nil
+	}
 	if err != nil {
 		if *ifMissing {
 			// A hook must not fail the pull or commit that ran it. The

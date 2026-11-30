@@ -483,14 +483,18 @@ func Annotate(repo *gitcmd.Repo) (AnnotateResult, error) {
 	// A fast-forward brings commits made in another clone or on the forge.
 	// This clone has no evidence for them, and pre-push would share a
 	// guessed note that conflicts with the note their author published.
+	// The post-merge hook fetches notes before it annotates, so a commit
+	// that already has a note needs no warning.
 	if fastForward {
-		return AnnotateResult{
-			Commit:  head,
-			Skipped: true,
-			Warnings: []string{
-				"skipped annotate: HEAD fast-forwarded to existing commits; fetch refs/notes/attributed for their attribution",
-			},
-		}, nil
+		result := AnnotateResult{Commit: head, Skipped: true}
+		if _, noted, err := repo.ReadNote(head); err != nil {
+			return AnnotateResult{}, err
+		} else if !noted {
+			result.Warnings = []string{
+				"skipped annotate: HEAD fast-forwarded to commits without a note; git attributed fetch-notes fetches their attribution",
+			}
+		}
+		return result, nil
 	}
 	state, err := dataStore.ReadState()
 	if err != nil {
