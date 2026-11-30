@@ -13,7 +13,7 @@ inputs:
     description: >-
       git-attributed release tag to run, such as v0.3.0. Defaults to the
       release this action version shipped with.
-    default: v0.2.0 # x-release-please-version
+    default: v0.3.0 # x-release-please-version
   token:
     description: >-
       Token for fetching and pushing notes. Defaults to github.token, which

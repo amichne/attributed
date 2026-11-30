@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0](https://github.com/amichne/attributed/compare/v0.2.0...v0.3.0) (2026-11-30)
+
+
+### Features
+
+* add a GitHub Action that writes notes for forge merges ([#29](https://github.com/amichne/attributed/issues/29)) ([9070e77](https://github.com/amichne/attributed/commit/9070e774733f02a9f2652a857af04a30548e5976))
+
 ## [0.2.0](https://github.com/amichne/attributed/compare/v0.1.0...v0.2.0) (2026-11-30)
 
 
