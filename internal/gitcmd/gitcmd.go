@@ -162,6 +162,23 @@ func (repo *Repo) Head() (string, error) {
 	return value, nil
 }
 
+// ResolveCommit returns the full object ID of the commit that revision
+// names.
+func (repo *Repo) ResolveCommit(revision string) (string, error) {
+	if err := validateRevision(revision, "commit revision"); err != nil {
+		return "", err
+	}
+	out, err := repo.run("resolve commit", nil, revParse, verify, "--quiet", revision+"^{commit}")
+	if err != nil {
+		return "", fmt.Errorf("resolve commit %q: %w", revision, err)
+	}
+	value := strings.TrimSpace(string(out))
+	if !model.ValidObjectID(value) {
+		return "", fmt.Errorf("resolve commit %q: invalid object ID %q", revision, value)
+	}
+	return value, nil
+}
+
 // ObjectIDLength returns the repository storage object ID length.
 // The format of a repository never changes, so the answer is cached.
 func (repo *Repo) ObjectIDLength() (int, error) {
