@@ -69,7 +69,7 @@ jobs:
       - uses: amichne/attributed@v0.3.0
 ```
 
-[Merges on GitHub](https://attributed.michne.com/git#merges-on-github) covers what it checks and its inputs.
+`git attributed setup --workflow` writes this file. [Merges on GitHub](https://attributed.michne.com/git#merges-on-github) covers what it checks and its inputs.
 
 ## Development
 

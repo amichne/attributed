@@ -41,6 +41,8 @@ Agent hooks go in each agent's own hook file, listed in [Setup](/setup#agent-req
 
 GitHub creates squash commits, rebased commits, and merge commits on its own servers, where no hooks run, so those commits get no note. The Attributed GitHub Action writes them. After a pull request merges, it reprojects the notes your clones pushed for the pull request's commits onto the commits GitHub created, then pushes `refs/notes/attributed`.
 
+`git attributed setup --workflow` writes this workflow, and setup offers it on a terminal. Commit and push the file to turn it on.
+
 ```yaml .github/workflows/attribution.yml
 name: Attribution
 on:
