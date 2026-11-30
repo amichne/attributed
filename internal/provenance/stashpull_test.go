@@ -1,8 +1,6 @@
 package provenance
 
 import (
-	"encoding/json"
-	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -208,37 +206,6 @@ func TestAppliedStashDetectedWithCRLFWorktree(t *testing.T) {
 	ranges := state.Pending.Files[coverageFile].Ranges
 	if len(ranges) != 2 || ranges[1].Author != model.AuthorAI {
 		t.Fatalf("restored CRLF ranges = %+v, want AI second line", ranges)
-	}
-}
-
-func TestSaveStashNoteUpgradesLegacyVersions(t *testing.T) {
-	for _, version := range []int{model.NoteVersionV1, model.NoteVersionV2} {
-		version := version
-		t.Run(fmt.Sprintf("version %d", version), func(t *testing.T) {
-			_, repo, base, stash, records := stashSaveFixture(t)
-			legacy := makeCoverageNoteForContent(mustBlob(t, repo, stash, coverageFile), coverageFile, 2)
-			legacy.Version = version
-			var value any = legacy
-			if version == model.NoteVersionV1 {
-				value = struct {
-					Version int                       `json:"version"`
-					Files   map[string]model.NoteFile `json:"files"`
-				}{Version: version, Files: legacy.Files}
-			}
-			data, err := json.Marshal(value)
-			if err != nil {
-				t.Fatal(err)
-			}
-			writeStashFixtureNote(t, repo, stash, append(data, '\n'))
-
-			result, err := saveStashNote(repo, stash, base, records, []string{coverageFile})
-			if err != nil || result.Written != 1 || len(result.Warnings) != 0 {
-				t.Fatalf("saveStashNote(version %d) = %+v, %v", version, result, err)
-			}
-			if note := readStashNote(t, repo, stash); note.Version != model.NoteVersion {
-				t.Fatalf("saved stash note version = %d, want %d", note.Version, model.NoteVersion)
-			}
-		})
 	}
 }
 

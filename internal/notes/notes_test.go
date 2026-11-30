@@ -56,27 +56,46 @@ func TestEncodeDecode(t *testing.T) {
 	}
 }
 
-func TestDecodeGoldenVersions(t *testing.T) {
+func TestUpgradeBylineGoldenVersions(t *testing.T) {
 	t.Parallel()
-	for _, version := range []int{1, 2} {
+	for _, version := range []int{1, 2, 3} {
 		data, err := os.ReadFile(filepath.Join("testdata", fmt.Sprintf("note-v%d.json", version)))
 		if err != nil {
 			t.Fatalf("read v%d fixture: %v", version, err)
 		}
-		note, err := Decode(data)
-		if err != nil {
-			t.Fatalf("Decode(v%d) = %v", version, err)
+		if _, err := Decode(data); err == nil ||
+			!strings.Contains(err.Error(), "import --format byline") {
+			t.Fatalf("Decode(v%d) error = %v, want an import hint", version, err)
 		}
-		if note.Version != version || len(note.Files) != 1 {
-			t.Fatalf("Decode(v%d) = %+v", version, note)
+		note, err := UpgradeByline(data)
+		if err != nil {
+			t.Fatalf("UpgradeByline(v%d) = %v", version, err)
+		}
+		if note.Version != model.NoteVersion || len(note.Files) != 1 || note.Sessions == nil {
+			t.Fatalf("UpgradeByline(v%d) = %+v", version, note)
 		}
 		file, ok := note.Files["src/example.go"]
-		if !ok || len(file.Ranges) != 1 || file.Ranges[0].Author != model.AuthorAI {
-			t.Fatalf("Decode(v%d) files = %+v", version, note.Files)
+		if !ok || len(file.Ranges) == 0 || file.Ranges[0].Author != model.AuthorAI {
+			t.Fatalf("UpgradeByline(v%d) files = %+v", version, note.Files)
 		}
-		if version == 2 && note.Sessions["droid::session-1"].Accepted != 1 {
-			t.Fatalf("Decode(v2) sessions = %+v", note.Sessions)
+		if version >= 2 && note.Sessions["droid::session-1"].Accepted != 1 {
+			t.Fatalf("UpgradeByline(v%d) sessions = %+v", version, note.Sessions)
 		}
+		encoded, err := Encode(note)
+		if err != nil {
+			t.Fatalf("Encode(upgraded v%d) = %v", version, err)
+		}
+		if _, err := Decode(encoded); err != nil {
+			t.Fatalf("Decode(upgraded v%d) = %v", version, err)
+		}
+	}
+}
+
+func TestUpgradeBylineRejectsUnknownVersion(t *testing.T) {
+	t.Parallel()
+	if _, err := UpgradeByline([]byte(`{"version":5,"files":{},"sessions":{}}`)); err == nil ||
+		!strings.Contains(err.Error(), "unsupported git-byline note version 5") {
+		t.Fatalf("UpgradeByline(v5) error = %v", err)
 	}
 }
 
@@ -129,7 +148,7 @@ func TestEncodeCurrentVersionGolden(t *testing.T) {
 	}
 }
 
-func TestDecodeLegacyVersionsCarryNoIdentity(t *testing.T) {
+func TestUpgradeBylineOlderVersionsCarryNoIdentity(t *testing.T) {
 	t.Parallel()
 	for _, name := range []string{"note-v1.json", "note-v2.json"} {
 		name := name
@@ -139,7 +158,7 @@ func TestDecodeLegacyVersionsCarryNoIdentity(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			note, err := Decode(fixture)
+			note, err := UpgradeByline(fixture)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -154,14 +173,14 @@ func TestDecodeLegacyVersionsCarryNoIdentity(t *testing.T) {
 	}
 }
 
-func TestDecodeRejectsIdentityBeforeVersion3(t *testing.T) {
+func TestUpgradeBylineRejectsIdentityBeforeVersion3(t *testing.T) {
 	t.Parallel()
 	data := []byte(`{"version":2,"files":{"a.go":{"blob":"abcd1234",` +
 		`"ranges":[{"start":1,"end":1,"author":"human","identity":"john.doe"}]}},` +
 		`"sessions":{}}`)
-	if _, err := Decode(data); err == nil ||
+	if _, err := UpgradeByline(data); err == nil ||
 		!strings.Contains(err.Error(), "requires version 3") {
-		t.Fatalf("Decode(v2 with identity) error = %v", err)
+		t.Fatalf("UpgradeByline(v2 with identity) error = %v", err)
 	}
 }
 
@@ -182,18 +201,18 @@ func TestDecodeRejectsNonIntegerTokenCounts(t *testing.T) {
 	}
 }
 
-func TestDecodeRejectsUsageBeforeVersion4(t *testing.T) {
+func TestUpgradeBylineRejectsUsageBeforeVersion4(t *testing.T) {
 	t.Parallel()
 	data := []byte(`{"version":3,"files":{"a.go":{"blob":"abcd1234",` +
 		`"ranges":[{"start":1,"end":1,"author":"ai","agent":"droid","model":"model","session":"s1"}]}},` +
 		`"sessions":{"droid::s1":{"agent":"droid","model":"model","added":1,"deleted":0,"accepted":1,"overridden":0,"tokens_in":120}}}`)
-	if _, err := Decode(data); err == nil ||
+	if _, err := UpgradeByline(data); err == nil ||
 		!strings.Contains(err.Error(), "requires version 4") {
-		t.Fatalf("Decode(v3 with usage) error = %v", err)
+		t.Fatalf("UpgradeByline(v3 with usage) error = %v", err)
 	}
 }
 
-func TestDecodeRejectsExplicitZeroUsageBeforeVersion4(t *testing.T) {
+func TestUpgradeBylineRejectsExplicitZeroUsageBeforeVersion4(t *testing.T) {
 	t.Parallel()
 	for _, field := range []string{"tokens_in", "tokens_out", "cache_read", "cache_write"} {
 		field := field
@@ -203,9 +222,9 @@ func TestDecodeRejectsExplicitZeroUsageBeforeVersion4(t *testing.T) {
 				`"ranges":[{"start":1,"end":1,"author":"ai","agent":"droid","model":"model","session":"s1"}]}},` +
 				`"sessions":{"droid::s1":{"agent":"droid","model":"model","added":1,"deleted":0,"accepted":1,"overridden":0,"` +
 				field + `":0}}}`)
-			if _, err := Decode(data); err == nil ||
+			if _, err := UpgradeByline(data); err == nil ||
 				!strings.Contains(err.Error(), "requires version 4") {
-				t.Fatalf("Decode(v3 with explicit zero %s) error = %v", field, err)
+				t.Fatalf("UpgradeByline(v3 with explicit zero %s) error = %v", field, err)
 			}
 		})
 	}
@@ -286,7 +305,7 @@ func TestDecodeNoteWireErrors(t *testing.T) {
 	}
 }
 
-func TestDecodeV2Sessions(t *testing.T) {
+func TestUpgradeBylineV2Sessions(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
 		name string
@@ -326,9 +345,9 @@ func TestDecodeV2Sessions(t *testing.T) {
 	for _, test := range tests {
 		test := test
 		t.Run(test.name, func(t *testing.T) {
-			_, err := Decode([]byte(test.data))
+			_, err := UpgradeByline([]byte(test.data))
 			if (err != nil) != test.err {
-				t.Fatalf("Decode() error = %v, want error: %t", err, test.err)
+				t.Fatalf("UpgradeByline() error = %v, want error: %t", err, test.err)
 			}
 		})
 	}

@@ -31,7 +31,7 @@ func TestDecodeAdditionalBranches(t *testing.T) {
 	}{
 		{
 			name: "missing files",
-			data: `{"version":2,"sessions":{}}`,
+			data: `{"version":4,"sessions":{}}`,
 		},
 	}
 	for _, test := range tests {

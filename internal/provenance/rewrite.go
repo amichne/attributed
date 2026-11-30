@@ -455,7 +455,7 @@ func checkpointLaneBases(
 		return nil, err
 	}
 	for _, record := range records {
-		if recordUsesLegacyContext(record) || record.BranchRef == branchRef {
+		if record.BranchRef == branchRef {
 			result[record.BaseCommit] = true
 		}
 	}
@@ -1178,7 +1178,7 @@ func handleFastForward(repo *gitcmd.Repo, update rewrite.RefUpdate) (RewriteResu
 		return RewriteResult{}, err
 	}
 	var saved RewriteResult
-	if len(split.touched) > 0 && !split.legacy {
+	if len(split.touched) > 0 {
 		saved, err = saveStashedCheckpoints(repo, update.Old, split.touched, split.untouched)
 		if err != nil {
 			return RewriteResult{}, err
@@ -1225,10 +1225,6 @@ func planFastForwardMoves(
 		if len(split.untouched) > 0 {
 			remaps[update.Old] = update.New
 		}
-	case split.legacy:
-		// Legacy checkpoints have no branch lane to split.
-		warnings = append(warnings,
-			"fast-forward changed paths with pending checkpoints; they stay parked on the previous commit")
 	default:
 		if len(split.consumed) > 0 {
 			last := split.consumed[len(split.consumed)-1].Seq
@@ -1271,7 +1267,6 @@ type fastForwardCheckpoints struct {
 	consumed     []model.Checkpoint
 	carried      []model.Checkpoint
 	changedPaths int
-	legacy       bool
 }
 
 func splitFastForwardCheckpoints(
@@ -1298,7 +1293,6 @@ func splitFastForwardCheckpoints(
 	split.changed = changedPathSet(changes)
 	hit := map[string]bool{}
 	for _, record := range oldTip {
-		split.legacy = split.legacy || recordUsesLegacyContext(record)
 		touched, untouched := splitCheckpointFiles(record, split.changed, hit)
 		switch {
 		case len(touched) == 0:
@@ -1666,7 +1660,6 @@ func saveStashNote(
 			}}, nil
 		}
 		note = decoded
-		note.Version = model.NoteVersion
 	}
 	identity, err := commitIdentity(repo, stash)
 	if err != nil {

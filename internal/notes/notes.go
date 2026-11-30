@@ -135,26 +135,73 @@ func Encode(note model.Note) ([]byte, error) {
 	return append(data, '\n'), nil
 }
 
-// Decode reads a supported note version.
+// Decode reads a current-version note.
 func Decode(data []byte) (model.Note, error) {
+	version, err := decodeVersion(data)
+	if err != nil {
+		return model.Note{}, err
+	}
+	switch version {
+	case model.NoteVersion:
+	case model.NoteVersionV1, model.NoteVersionV2, model.NoteVersionV3:
+		return model.Note{}, fmt.Errorf(
+			"unsupported note version %d; git attributed import --format byline upgrades git-byline notes",
+			version,
+		)
+	default:
+		return model.Note{}, fmt.Errorf("unsupported note version %d", version)
+	}
+	return decodeAnyVersion(data, version)
+}
+
+// UpgradeByline reads a git-byline note of version 1 through 4 and returns it
+// as a current-version note. Each older version is a subset of the current
+// one: version 1 has no sessions and versions 1 and 2 have no human
+// identities, so the upgrade adds nothing and drops only token counts.
+func UpgradeByline(data []byte) (model.Note, error) {
+	version, err := decodeVersion(data)
+	if err != nil {
+		return model.Note{}, err
+	}
+	switch version {
+	case model.NoteVersionV1, model.NoteVersionV2, model.NoteVersionV3, model.NoteVersion:
+	default:
+		return model.Note{}, fmt.Errorf("unsupported git-byline note version %d", version)
+	}
+	note, err := decodeAnyVersion(data, version)
+	if err != nil {
+		return model.Note{}, err
+	}
+	note.Version = model.NoteVersion
+	if note.Sessions == nil {
+		note.Sessions = map[string]model.NoteSession{}
+	}
+	if err := validateNote(note); err != nil {
+		return model.Note{}, err
+	}
+	return note, nil
+}
+
+func decodeVersion(data []byte) (int, error) {
 	if len(data) > MaxEncodedBytes {
-		return model.Note{}, fmt.Errorf("note exceeds %d bytes", MaxEncodedBytes)
+		return 0, fmt.Errorf("note exceeds %d bytes", MaxEncodedBytes)
 	}
 	if err := CheckFileCount(data, MaxFiles); err != nil {
-		return model.Note{}, err
+		return 0, err
 	}
 	var header struct {
 		Version int `json:"version"`
 	}
 	if err := json.Unmarshal(data, &header); err != nil {
-		return model.Note{}, fmt.Errorf("decode note header: %w", err)
+		return 0, fmt.Errorf("decode note header: %w", err)
 	}
-	switch header.Version {
-	case model.NoteVersionV1, model.NoteVersionV2, model.NoteVersionV3, model.NoteVersion:
-	default:
-		return model.Note{}, fmt.Errorf("unsupported note version %d", header.Version)
-	}
-	wire, err := decodeNoteWire(data, header.Version)
+	return header.Version, nil
+}
+
+// decodeAnyVersion decodes a note of the given version 1 through 4 and keeps
+// that version.
+func decodeAnyVersion(data []byte, version int) (model.Note, error) {
+	wire, err := decodeNoteWire(data, version)
 	if err != nil {
 		return model.Note{}, err
 	}

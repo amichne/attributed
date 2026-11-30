@@ -160,6 +160,74 @@ func TestImportBylineNeverReplacesADifferentNote(t *testing.T) {
 	}
 }
 
+// bylineV2Fixture is the fixture note as git-byline version 2 wrote it:
+// sessions, but no human identity.
+func bylineV2Fixture(t *testing.T) []byte {
+	t.Helper()
+	data := string(bylineFixture(t))
+	data = strings.Replace(data, `{"version":4,`, `{"version":2,`, 1)
+	data = strings.Replace(data, `"author":"human","identity":"fixture"`, `"author":"human"`, 1)
+	return []byte(data)
+}
+
+func TestImportBylineUpgradesOlderVersions(t *testing.T) {
+	t.Parallel()
+	source := bylineV2Fixture(t)
+	repo, head := bylineRepo(t, fixtureContent, source)
+
+	result, err := ImportByline(repo, "", false)
+	if err != nil || result.Imported != 1 || result.Skipped != 0 || len(result.Warnings) != 0 {
+		t.Fatalf("ImportByline(v2) = %+v, %v", result, err)
+	}
+	data, found := attributedNote(t, repo, head)
+	if !found {
+		t.Fatal("the v2 note was not imported")
+	}
+	note, err := notes.Decode(data)
+	if err != nil {
+		t.Fatalf("Decode(imported v2) = %v", err)
+	}
+	ranges := note.Files["app.txt"].Ranges
+	if note.Version != model.NoteVersion || len(ranges) != 2 || ranges[0].Identity != "" ||
+		note.Sessions["claude::fixture-session"].Accepted != 2 {
+		t.Fatalf("imported v2 note = %+v", note)
+	}
+}
+
+// TestImportBylineUpgradesAnEarlierVerbatimCopy covers a repository where an
+// earlier release copied a git-byline note unchanged. Importing again
+// replaces that copy with its upgrade, and changes nothing after that.
+func TestImportBylineUpgradesAnEarlierVerbatimCopy(t *testing.T) {
+	t.Parallel()
+	source := bylineV2Fixture(t)
+	repo, head := bylineRepo(t, fixtureContent, source)
+	if err := repo.WriteNoteRef("refs/notes/attributed", head, source); err != nil {
+		t.Fatal(err)
+	}
+
+	dryRun, err := ImportByline(repo, "", true)
+	if err != nil || dryRun.Imported != 1 || dryRun.Skipped != 0 {
+		t.Fatalf("dry-run ImportByline() = %+v, %v", dryRun, err)
+	}
+	if data, _ := attributedNote(t, repo, head); !sameNoteBytes(data, source) {
+		t.Fatalf("dry run changed the attributed note to %q", data)
+	}
+
+	result, err := ImportByline(repo, "", false)
+	if err != nil || result.Imported != 1 || result.Skipped != 0 || len(result.Warnings) != 0 {
+		t.Fatalf("ImportByline() = %+v, %v", result, err)
+	}
+	data, _ := attributedNote(t, repo, head)
+	if note, err := notes.Decode(data); err != nil || note.Version != model.NoteVersion {
+		t.Fatalf("upgraded note = %+v, %v", note, err)
+	}
+
+	again, err := ImportByline(repo, "", false)
+	if err != nil || again.Imported != 0 || again.Skipped != 0 || len(again.Warnings) != 0 {
+		t.Fatalf("repeated ImportByline() = %+v, %v, want no change", again, err)
+	}
+}
+
 func TestImportBylineWalksARangeAndIgnoresCommitsWithoutNotes(t *testing.T) {
 	t.Parallel()
 	root := interopRepo(t)

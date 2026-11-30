@@ -28,12 +28,12 @@ func TestRecoveryRenderingLegacyContext(t *testing.T) {
 	}
 	var output bytes.Buffer
 	writeRecoveryPreview(&output, report)
-	if !strings.Contains(output.String(), "branch (legacy or detached)") ||
+	if !strings.Contains(output.String(), "branch (detached)") ||
 		!strings.Contains(output.String(), "base (before first commit)") {
-		t.Fatalf("legacy preview = %q", output.String())
+		t.Fatalf("detached preview = %q", output.String())
 	}
-	if err := blockedRecoveryError(report); !strings.Contains(err.Error(), "branch (legacy or detached)") {
-		t.Fatalf("legacy blocked error = %v", err)
+	if err := blockedRecoveryError(report); !strings.Contains(err.Error(), "branch (detached)") {
+		t.Fatalf("detached blocked error = %v", err)
 	}
 }
 

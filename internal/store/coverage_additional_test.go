@@ -18,10 +18,9 @@ const (
 	testFilePath          = "file"
 	testPadding           = "x"
 	invalidJSONLine       = "{bad}\n"
-	unknownFieldLine      = `{"version":1,"unknown":true}` + lineBreak
-	legacyStateTemplate   = `{"version":1,"notes_version":%d,"pending":{}}`
-	unsupportedStateJSON  = `{"version":1,"notes_version":99,"pending":{}}`
-	invalidPendingBase    = `{"version":1,"notes_version":3,"pending":{"base_commit":"bad"}}`
+	unknownFieldLine      = `{"version":3,"unknown":true}` + lineBreak
+	unsupportedStateJSON  = `{"version":3,"notes_version":99,"pending":{}}`
+	invalidPendingBase    = `{"version":3,"notes_version":4,"pending":{"base_commit":"bad"}}`
 	malformedTrailingJSON = "{}{"
 )
 
@@ -288,7 +287,7 @@ func TestRewriteCheckpointBasesRejectsInvalidTargetWithoutMutation(t *testing.T)
 func TestRewriteCheckpointBasesPreservesTruncatedTail(t *testing.T) {
 	t.Parallel()
 	value := New(t.TempDir())
-	data := []byte(`{"version":2`)
+	data := []byte(`{"version":3`)
 	writeStoreFile(t, value.CheckpointPath(), data)
 	if err := value.RewriteCheckpointBases(
 		"refs/heads/main",
@@ -305,7 +304,7 @@ func TestRewriteCheckpointBasesPreservesTruncatedTail(t *testing.T) {
 func TestRewriteCheckpointBaseLineRejectsInvalidCurrentRecord(t *testing.T) {
 	t.Parallel()
 	if _, err := rewriteCheckpointBaseLine(
-		[]byte(`{"version":2,"unknown":true}`),
+		[]byte(`{"version":3,"unknown":true}`),
 		false,
 		baseRewrite("refs/heads/main", map[string]string{"aaaa": "bbbb"}),
 	); err == nil {
@@ -368,10 +367,10 @@ func TestCheckpointValidationAdditional(t *testing.T) {
 			}(),
 		},
 		{
-			name: "version one lane ID",
+			name: "older checkpoint version",
 			record: func() model.Checkpoint {
 				value := validCheckpoint(1)
-				value.Version = model.CheckpointVersionV1
+				value.Version = 2
 				return value
 			}(),
 		},
@@ -384,11 +383,10 @@ func TestCheckpointValidationAdditional(t *testing.T) {
 			}(),
 		},
 		{
-			name: "legacy lane with branch",
+			name: "legacy lane ID",
 			record: func() model.Checkpoint {
 				value := validCheckpoint(1)
-				value.LaneID = model.LegacyCheckpointLaneID("abcd1234")
-				value.BranchRef = "refs/heads/main"
+				value.LaneID = "legacy:abcd1234"
 				return value
 			}(),
 		},
@@ -603,18 +601,15 @@ func TestStateReadAdditionalCases(t *testing.T) {
 
 func coverageStateReadCases(t *testing.T) {
 	tests := []struct {
-		name   string
-		data   string
-		legacy bool
+		name string
+		data string
 	}{
 		{name: "malformed JSON", data: invalidJSONLine},
 		{name: "unsupported notes version", data: unsupportedStateJSON},
 		{name: "invalid pending base", data: invalidPendingBase},
-		{name: "invalid version one lanes", data: `{"version":1,"notes_version":3,"pending":{},"lanes":[]}`},
-		{name: "invalid version two lanes", data: `{"version":2,"notes_version":3,"pending":{},"lanes":{"abcd":[]}}`},
-		{name: "invalid version three lanes", data: `{"version":3,"notes_version":3,"pending":{},"lanes":{"refs/heads/main":7}}`},
-		{name: "legacy notes version one", data: stateJSONWithNotesVersion(model.NoteVersionV1), legacy: true},
-		{name: "legacy notes version two", data: stateJSONWithNotesVersion(model.NoteVersionV2), legacy: true},
+		{name: "invalid lanes", data: `{"version":3,"notes_version":4,"pending":{},"lanes":{"refs/heads/main":7}}`},
+		{name: "older notes version", data: `{"version":3,"notes_version":3,"pending":{},"lanes":{}}`},
+		{name: "unknown field", data: `{"version":3,"notes_version":4,"pending":{},"extra":1}`},
 	}
 	for _, test := range tests {
 		test := test
@@ -622,14 +617,7 @@ func coverageStateReadCases(t *testing.T) {
 			t.Parallel()
 			value := New(t.TempDir())
 			writeStoreFile(t, value.StatePath(), []byte(test.data))
-			state, err := value.ReadState()
-			if test.legacy {
-				if err != nil || state.NotesVersion != model.NoteVersion {
-					t.Fatalf("ReadState() = %+v, %v", state, err)
-				}
-				return
-			}
-			if err == nil {
+			if _, err := value.ReadState(); err == nil {
 				t.Fatal("ReadState accepted invalid state")
 			}
 		})
@@ -638,7 +626,7 @@ func coverageStateReadCases(t *testing.T) {
 
 func coverageStateReadInitializesPending(t *testing.T) {
 	value := New(t.TempDir())
-	writeStoreFile(t, value.StatePath(), []byte(`{"version":1,"notes_version":3,"pending":{}}`))
+	writeStoreFile(t, value.StatePath(), []byte(`{"version":3,"notes_version":4,"pending":{}}`))
 	state, err := value.ReadState()
 	if err != nil {
 		t.Fatal(err)
@@ -765,14 +753,4 @@ func TestDecodeStrictAdditionalErrors(t *testing.T) {
 	if err := decodeStrict([]byte("{}{}"), &target); err == nil {
 		t.Fatal("decodeStrict accepted multiple JSON values")
 	}
-}
-
-func stateJSONWithNotesVersion(version int) string {
-	return strings.TrimSpace(
-		sprintfStateJSON(version),
-	)
-}
-
-func sprintfStateJSON(version int) string {
-	return strings.Replace(legacyStateTemplate, "%d", string(rune('0'+version)), 1)
 }

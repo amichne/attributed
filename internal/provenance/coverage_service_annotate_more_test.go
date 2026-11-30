@@ -537,7 +537,7 @@ func coverageAnnotateDivergentHistory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := repo.WriteNote(other, []byte(`{"version":3,"files":{},"sessions":{}}`)); err != nil {
+	if err := repo.WriteNote(other, []byte(`{"version":4,"files":{},"sessions":{}}`)); err != nil {
 		t.Fatal(err)
 	}
 	state := model.NewState()

@@ -16,9 +16,9 @@ func TestReadCheckpointsWarnsOnTruncatedRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := value.CheckpointPath()
-	// The line starts a version-1 checkpoint record so the header decodes,
-	// but the body is cut mid-string and there is no trailing newline.
-	if err := os.WriteFile(path, []byte(`{"version":1,"ts":"`), 0o600); err != nil {
+	// The line starts a checkpoint record so the header decodes, but the
+	// body is cut mid-string and there is no trailing newline.
+	if err := os.WriteFile(path, []byte(`{"version":3,"ts":"`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	records, warnings, err := value.ReadCheckpoints()
