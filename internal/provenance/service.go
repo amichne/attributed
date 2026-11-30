@@ -261,8 +261,6 @@ func Capture(repo *gitcmd.Repo, event preset.Event, now time.Time) (CaptureResul
 		record.Model = event.Model
 		record.Session = event.Session
 	}
-	// Capture records no token usage. Checkpoints and notes that an older
-	// producer wrote with usage stay readable.
 	if err := dataStore.CheckCheckpointAppend(record, len(records)+len(logWarnings)); err != nil {
 		return CaptureResult{}, err
 	}
@@ -591,7 +589,6 @@ func Annotate(repo *gitcmd.Repo) (AnnotateResult, error) {
 		Files:   map[string]model.NoteFile{},
 	}
 	sessions := sessionMetrics{}
-	foldSessionUsage(sessions, active)
 	nextPending := map[string]model.PendingFile{}
 	identity, err := commitIdentity(repo, head)
 	if err != nil {
@@ -1151,49 +1148,6 @@ func transitionsFor(
 	return transitions, nil
 }
 
-// foldSessionUsage sums the token usage of the agent turns whose
-// checkpoints this annotation consumes. One assistant message can serve
-// several checkpoints in a turn, so a usage block with a message id counts
-// once per session; blocks without an id cannot be deduplicated and count
-// each time. Records without usage contribute nothing, so a checkpoint
-// written before a transcript named usage stays honestly silent.
-func foldSessionUsage(sessions sessionMetrics, records []model.Checkpoint) {
-	seen := map[string]bool{}
-	for _, record := range records {
-		if record.Usage == nil || record.Type != model.AuthorAI || record.Session == "" {
-			continue
-		}
-		attribution := model.Attribution{
-			Author:  model.AuthorAI,
-			Agent:   record.Agent,
-			Model:   record.Model,
-			Session: record.Session,
-			TS:      record.TS,
-		}
-		session := ensureSession(sessions, attribution)
-		if record.Usage.MsgID != "" {
-			key := model.NoteSessionKey(record.Agent, record.Session) +
-				model.NoteSessionSeparator + record.Usage.MsgID
-			if seen[key] {
-				continue
-			}
-			seen[key] = true
-		}
-		session.TokensIn = cappedUsageSum(session.TokensIn, record.Usage.TokensIn)
-		session.TokensOut = cappedUsageSum(session.TokensOut, record.Usage.TokensOut)
-		session.CacheRead = cappedUsageSum(session.CacheRead, record.Usage.CacheRead)
-		session.CacheWrite = cappedUsageSum(session.CacheWrite, record.Usage.CacheWrite)
-	}
-}
-
-func cappedUsageSum(current, value uint64) uint64 {
-	if current >= model.MaxCheckpointUsageTokens ||
-		value > model.MaxCheckpointUsageTokens-current {
-		return model.MaxCheckpointUsageTokens
-	}
-	return current + value
-}
-
 func addTransitionSessionMetrics(sessions sessionMetrics, stats []engine.TransitionStats) {
 	for _, value := range stats {
 		if value.Attribution.Author == model.AuthorAI && value.Attribution.Session != "" {
@@ -1261,10 +1215,6 @@ func materializeSessionMetrics(sessions sessionMetrics) map[string]model.NoteSes
 		if session.Accepted == 0 && session.Overridden == 0 {
 			session.Added = 0
 			session.Deleted = 0
-			session.TokensIn = 0
-			session.TokensOut = 0
-			session.CacheRead = 0
-			session.CacheWrite = 0
 		}
 		result[key] = session
 	}

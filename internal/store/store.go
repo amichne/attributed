@@ -518,17 +518,6 @@ func validateCheckpoint(record model.Checkpoint) error {
 	if record.Kind == model.CheckpointKindShellPost && record.Type != model.AuthorAI {
 		return errors.New("shell_post checkpoint must be ai")
 	}
-	if record.Usage != nil {
-		if record.Version < model.CheckpointVersion {
-			return errors.New("token usage requires checkpoint version 3")
-		}
-		if record.Type != model.AuthorAI {
-			return errors.New("only an ai checkpoint may carry token usage")
-		}
-		if err := model.ValidateCheckpointUsage(*record.Usage); err != nil {
-			return fmt.Errorf("validate usage: %w", err)
-		}
-	}
 	if record.Kind != model.CheckpointKindEdit && len(record.Files) > 500 {
 		return errors.New("shell checkpoint contains more than 500 files")
 	}

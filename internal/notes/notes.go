@@ -24,35 +24,19 @@ const (
 	MaxFiles = 500
 )
 
+// noteSession reads one session. git-byline version 4 notes can carry token
+// counts; Attributed accepts them as unsigned integers and drops them.
 type noteSession struct {
 	model.NoteSession
-	hasTokenUsageField bool
+	TokensIn   *uint64 `json:"tokens_in"`
+	TokensOut  *uint64 `json:"tokens_out"`
+	CacheRead  *uint64 `json:"cache_read"`
+	CacheWrite *uint64 `json:"cache_write"`
 }
 
-var tokenUsageFields = map[string]struct{}{
-	"tokens_in":   {},
-	"tokens_out":  {},
-	"cache_read":  {},
-	"cache_write": {},
-}
-
-func (session *noteSession) UnmarshalJSON(data []byte) error {
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(data, &fields); err != nil {
-		return err
-	}
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&session.NoteSession); err != nil {
-		return err
-	}
-	for name := range tokenUsageFields {
-		if _, ok := fields[name]; ok {
-			session.hasTokenUsageField = true
-			break
-		}
-	}
-	return nil
+func (session noteSession) hasTokenCounts() bool {
+	return session.TokensIn != nil || session.TokensOut != nil ||
+		session.CacheRead != nil || session.CacheWrite != nil
 }
 
 type noteWire struct {
@@ -112,7 +96,7 @@ func decodeNoteSessions(
 		if err := validateSession(name, session.NoteSession); err != nil {
 			return nil, err
 		}
-		if version < model.NoteVersion && session.hasTokenUsageField {
+		if version < model.NoteVersion && session.hasTokenCounts() {
 			return nil, fmt.Errorf(
 				"note session %q carries token usage, which requires version %d",
 				name,
@@ -258,13 +242,6 @@ func validateNote(note model.Note) error {
 		if err := validateSession(name, session); err != nil {
 			return err
 		}
-		if note.Version < model.NoteVersion && session.HasTokenUsage() {
-			return fmt.Errorf(
-				"note session %q carries token usage, which requires version %d",
-				name,
-				model.NoteVersion,
-			)
-		}
 	}
 	paths := make([]string, 0, len(note.Files))
 	for path := range note.Files {
@@ -361,24 +338,6 @@ func validateSession(name string, session model.NoteSession) error {
 	} {
 		if field.value < 0 {
 			return fmt.Errorf("note session %q %s is negative", name, field.name)
-		}
-	}
-	for _, field := range []struct {
-		name  string
-		value uint64
-	}{
-		{"tokens_in", session.TokensIn},
-		{"tokens_out", session.TokensOut},
-		{"cache_read", session.CacheRead},
-		{"cache_write", session.CacheWrite},
-	} {
-		if field.value > model.MaxCheckpointUsageTokens {
-			return fmt.Errorf(
-				"note session %q %s exceeds %d tokens",
-				name,
-				field.name,
-				model.MaxCheckpointUsageTokens,
-			)
 		}
 	}
 	for _, field := range []struct {
