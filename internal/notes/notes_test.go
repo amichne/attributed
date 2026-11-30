@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -116,9 +115,6 @@ func TestEncodeCurrentVersionGolden(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if note.Sessions[model.NoteSessionKey("droid", "session-1")].TokensIn != 120 {
-		t.Fatalf("golden session tokens_in = %d, want 120", note.Sessions[model.NoteSessionKey("droid", "session-1")].TokensIn)
-	}
 	encoded, err := Encode(note)
 	if err != nil {
 		t.Fatal(err)
@@ -169,15 +165,20 @@ func TestDecodeRejectsIdentityBeforeVersion3(t *testing.T) {
 	}
 }
 
-func TestDecodeRejectsOversizedSessionUsage(t *testing.T) {
+func TestDecodeRejectsNonIntegerTokenCounts(t *testing.T) {
 	t.Parallel()
-	data := []byte(`{"version":4,"files":{"a.go":{"blob":"abcd1234",` +
-		`"ranges":[{"start":1,"end":1,"author":"ai","agent":"droid","model":"model","session":"s1"}]}},` +
-		`"sessions":{"droid::s1":{"agent":"droid","model":"model","added":1,"deleted":0,"accepted":1,"overridden":0,` +
-		`"tokens_in":` + strconv.FormatUint(model.MaxCheckpointUsageTokens+1, 10) + `}}}`)
-	if _, err := Decode(data); err == nil ||
-		!strings.Contains(err.Error(), "exceeds") {
-		t.Fatalf("Decode(oversized usage) error = %v", err)
+	for _, value := range []string{`-1`, `1.5`, `"120"`, `{}`} {
+		value := value
+		t.Run(value, func(t *testing.T) {
+			t.Parallel()
+			data := []byte(`{"version":4,"files":{"a.go":{"blob":"abcd1234",` +
+				`"ranges":[{"start":1,"end":1,"author":"ai","agent":"droid","model":"model","session":"s1"}]}},` +
+				`"sessions":{"droid::s1":{"agent":"droid","model":"model","added":1,"deleted":0,"accepted":1,"overridden":0,` +
+				`"tokens_in":` + value + `}}}`)
+			if _, err := Decode(data); err == nil {
+				t.Fatalf("Decode(tokens_in %s) succeeded", value)
+			}
+		})
 	}
 }
 
@@ -210,37 +211,38 @@ func TestDecodeRejectsExplicitZeroUsageBeforeVersion4(t *testing.T) {
 	}
 }
 
-func TestValidateNoteRejectsUsageBeforeVersion4(t *testing.T) {
+// TestDecodeDropsVersion4TokenCounts reads a git-byline version 4 note with
+// token counts. The counts are accepted and dropped, so encoding the note
+// yields the golden note without them.
+func TestDecodeDropsVersion4TokenCounts(t *testing.T) {
 	t.Parallel()
-	note := model.Note{
-		Version: model.NoteVersionV3,
-		Sessions: map[string]model.NoteSession{
-			"droid::s1": {
-				Agent:    "droid",
-				TokensIn: 1,
-			},
-		},
-	}
-	if err := validateNote(note); err == nil ||
-		!strings.Contains(err.Error(), "requires version 4") {
-		t.Fatalf("validateNote(v3 with usage) error = %v", err)
-	}
-}
-
-func TestDecodeAcceptsUsageAtVersion4(t *testing.T) {
-	t.Parallel()
-	data := []byte(`{"version":4,"files":{"a.go":{"blob":"abcd1234",` +
-		`"ranges":[{"start":1,"end":1,"author":"ai","agent":"droid","model":"model","session":"s1"}]}},` +
-		`"sessions":{"droid::s1":{"agent":"droid","model":"model","added":1,"deleted":0,"accepted":1,"overridden":0,` +
+	data := []byte(`{"version":4,"files":{"src/example.go":{"blob":"abcd1234","ranges":[` +
+		`{"start":1,"end":1,"author":"ai","agent":"droid","model":"model","session":"session-1","ts":"2026-01-02T03:04:05Z"},` +
+		`{"start":2,"end":2,"author":"human","identity":"john.doe"},` +
+		`{"start":3,"end":3,"author":"human-override","identity":"john.doe","agent":"droid","model":"model","session":"session-1","ts":"2026-01-02T03:04:05Z"}]}},` +
+		`"sessions":{"droid::session-1":{"agent":"droid","model":"model",` +
+		`"first_ts":"2026-01-02T03:04:05Z","last_ts":"2026-01-02T03:04:05Z",` +
+		`"added":1,"deleted":0,"accepted":1,"overridden":0,` +
 		`"tokens_in":120,"tokens_out":34,"cache_read":56,"cache_write":78}}}`)
 	note, err := Decode(data)
 	if err != nil {
-		t.Fatalf("Decode(v4 with usage) error = %v", err)
+		t.Fatalf("Decode(v4 with token counts) error = %v", err)
 	}
-	session := note.Sessions[model.NoteSessionKey("droid", "s1")]
-	if session.TokensIn != 120 || session.TokensOut != 34 ||
-		session.CacheRead != 56 || session.CacheWrite != 78 {
-		t.Fatalf("session usage = %+v", session)
+	encoded, err := Encode(note)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture, err := os.ReadFile(filepath.Join("testdata", "note-v4.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var golden bytes.Buffer
+	if err := json.Compact(&golden, fixture); err != nil {
+		t.Fatal(err)
+	}
+	golden.WriteByte('\n')
+	if string(encoded) != golden.String() {
+		t.Fatalf("Encode() = %s, want %s", encoded, golden.String())
 	}
 }
 
