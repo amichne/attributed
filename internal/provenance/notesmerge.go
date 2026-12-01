@@ -57,6 +57,14 @@ func MergeRemoteNotes(repo *gitcmd.Repo) (result NotesMergeResult, err error) {
 				fmt.Sprintf("could not remove %s: %v", gitcmd.RemoteNotesRef, deleteErr))
 		}
 	}()
+	if err := requireCommit(repo, remote, "fetched remote notes"); err != nil {
+		return result, err
+	}
+	superseded, err := supersedeBackfills(repo, remote)
+	result.Warnings = append(result.Warnings, superseded...)
+	if err != nil {
+		return result, err
+	}
 	local, err := notesTips(repo, remote)
 	if err != nil {
 		return result, err

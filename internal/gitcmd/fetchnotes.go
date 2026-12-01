@@ -93,6 +93,41 @@ func (repo *Repo) FetchNotes(remote string) error {
 	return nil
 }
 
+// PushNotes pushes refs/notes/attributed to remote without forcing, the way
+// the pre-push hook does, and without running hooks. Remote notes that moved
+// since the last fetch reject the push; the next pre-push hook merges them
+// first.
+func (repo *Repo) PushNotes(remote string) error {
+	if remote == "" || strings.HasPrefix(remote, "-") || strings.ContainsAny(remote, "\x00\n\r") {
+		return fmt.Errorf("invalid remote %q", remote)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), commandTimeout)
+	defer cancel()
+	command := exec.CommandContext(ctx, repo.gitBin,
+		"push", "--quiet", "--no-verify", "--",
+		remote, attributedNotesRef+":"+attributedNotesRef)
+	command.Dir = repo.Root
+	command.Env = append(networkEnvironment(),
+		"GIT_TERMINAL_PROMPT=0",
+		"GIT_ATTRIBUTED_NESTED=1",
+		"LC_ALL=C",
+	)
+	stderr := limitedBuffer{limit: maxOutputBytes}
+	command.Stderr = &stderr
+	err := command.Run()
+	if ctx.Err() != nil {
+		return fmt.Errorf("push attribution notes to %s timed out: %w", remote, ctx.Err())
+	}
+	if err != nil {
+		message, _, _ := strings.Cut(strings.TrimSpace(stderr.String()), "\n")
+		if message == "" {
+			message = err.Error()
+		}
+		return errors.New("push attribution notes to " + remote + ": " + message)
+	}
+	return nil
+}
+
 func networkEnvironment() []string {
 	result := gitEnvironment()
 	for _, value := range os.Environ() {

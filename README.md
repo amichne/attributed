@@ -55,7 +55,7 @@ Setup selects every agent and the Git hooks, lets you adjust the selection, and 
 
 Notes are pushed with your commits. Add `--local-notes` to keep them on your machine.
 
-GitHub runs no hooks when it squashes, rebases, or merges a pull request. Clones still resolve the commits it creates from the pull request's notes, including files main changed in the meantime. To store notes on those commits as well, add the GitHub Action:
+GitHub runs no hooks when it squashes, rebases, or merges a pull request. Clones still resolve the commits it creates from the pull request's notes, including files main changed in the meantime. The first clone to pull such a commit writes its note and pushes it. To have GitHub write those notes instead, add the GitHub Action:
 
 <!-- x-release-please-start-version -->
 ```yaml

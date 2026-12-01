@@ -1,0 +1,283 @@
+package provenance
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+
+	"github.com/amichne/attributed/internal/gitcmd"
+	"github.com/amichne/attributed/internal/lock"
+	"github.com/amichne/attributed/internal/model"
+	"github.com/amichne/attributed/internal/notes"
+)
+
+const (
+	// maxBackfillCommits bounds the commits without notes that one backfill
+	// walks back from the tip.
+	maxBackfillCommits = 64
+	backfillLedgerFile = "backfilled-notes.json"
+)
+
+// BackfillResult reports the notes a backfill wrote, oldest commit first.
+type BackfillResult struct {
+	Commits  []string
+	Warnings []string
+}
+
+// backfillLedger maps each commit with a backfilled note to the note's blob
+// ID, so a different note the remote holds for that commit replaces it in
+// MergeRemoteNotes instead of stopping the push as a conflict.
+type backfillLedger map[string]string
+
+// BackfillNotes writes notes for the commits a forge created without
+// running hooks, such as squash, rebase, and merge commits on GitHub. It
+// walks the first-parent history of tip back to the first noted commit and
+// writes a note for each commit whose changed files all resolve from the
+// notes already here: by their exact content or by reconstructing the pull
+// request's content. A commit with a file that does not resolve, such as a
+// direct push without attribution, gets no note.
+//
+// The note holds what blame and the next commit would find anyway, so it
+// adds no new claim. Writing it lets tools that read notes directly see the
+// attribution, and pushing it spares other clones the work.
+func BackfillNotes(repo *gitcmd.Repo, tip string) (result BackfillResult, err error) {
+	commonLock, err := lock.Acquire(filepath.Join(repo.CommonDir, "attributed", "notes.lock"), lockTimeout)
+	if err != nil {
+		return result, err
+	}
+	defer commonLock.Release()
+	commits, err := unnotedFirstParents(repo, tip)
+	if err != nil || len(commits) == 0 {
+		return result, err
+	}
+	ledger, err := loadBackfillLedger(repo)
+	if err != nil {
+		return result, err
+	}
+	finder := notes.NewFinder(repo)
+	for _, commit := range commits {
+		note, complete, err := backfilledNote(repo, finder, commit)
+		if err != nil {
+			return result, err
+		}
+		if !complete {
+			continue
+		}
+		data, err := notes.Encode(note)
+		if err != nil {
+			result.Warnings = append(result.Warnings, fmt.Sprintf("skipped backfilling the note on %s: %v", commit, err))
+			continue
+		}
+		blob, err := repo.HashContent(data)
+		if err != nil {
+			return result, err
+		}
+		if err := repo.WriteNote(commit, data); err != nil {
+			return result, fmt.Errorf("write backfilled note %s: %w", commit, err)
+		}
+		finder.Remember(commit, note)
+		ledger[commit] = blob
+		result.Commits = append(result.Commits, commit)
+	}
+	if len(result.Commits) == 0 {
+		return result, nil
+	}
+	return result, saveBackfillLedger(repo, ledger)
+}
+
+// unnotedFirstParents returns the commits from tip back to the first noted
+// one, oldest first, so each backfilled note is visible to the next.
+func unnotedFirstParents(repo *gitcmd.Repo, tip string) ([]string, error) {
+	var commits []string
+	for commit := tip; commit != "" && len(commits) < maxBackfillCommits; {
+		if _, found, err := repo.ReadNote(commit); err != nil || found {
+			if err != nil {
+				return nil, err
+			}
+			break
+		}
+		commits = append(commits, commit)
+		parents, err := repo.Parents(commit)
+		if err != nil {
+			return nil, err
+		}
+		commit = ""
+		if len(parents) > 0 {
+			commit = parents[0]
+		}
+	}
+	slices.Reverse(commits)
+	return commits, nil
+}
+
+// backfilledNote builds the note for commit from what Find returns for each
+// file it changed against its first parent. complete is false when a file
+// does not resolve or the commit changed no file a note can hold.
+func backfilledNote(repo *gitcmd.Repo, finder *notes.Finder, commit string) (model.Note, bool, error) {
+	parents, err := repo.Parents(commit)
+	if err != nil {
+		return model.Note{}, false, err
+	}
+	parent := ""
+	if len(parents) > 0 {
+		parent = parents[0]
+	}
+	changes, err := repo.Changes(commit, parent)
+	if err != nil {
+		return model.Note{}, false, err
+	}
+	note := model.Note{
+		Version:  model.NoteVersion,
+		Files:    map[string]model.NoteFile{},
+		Sessions: map[string]model.NoteSession{},
+	}
+	sources := map[string]model.Note{}
+	for _, change := range changes {
+		if change.Status == 'D' {
+			continue
+		}
+		blob, exists, err := repo.BlobID(commit, change.Path)
+		if err != nil || !exists {
+			return model.Note{}, false, err
+		}
+		source, found, _, err := finder.Find(commit, change.Path, blob)
+		if err != nil || !found {
+			return model.Note{}, false, err
+		}
+		file, ok := source.Files[change.Path]
+		if !ok || file.Blob != blob {
+			return model.Note{}, false, nil
+		}
+		note.Files[change.Path] = model.NoteFile{Blob: blob, Ranges: file.Ranges}
+		sources[change.Path] = source
+	}
+	if len(note.Files) == 0 {
+		return model.Note{}, false, nil
+	}
+	// Each session the ranges name comes from the first file, in path
+	// order, whose source note records it, so the same notes always give
+	// the same bytes.
+	paths := slices.Sorted(maps.Keys(note.Files))
+	for _, path := range paths {
+		for _, value := range note.Files[path].Ranges {
+			key := model.NoteSessionKey(value.Attribution.Agent, value.Attribution.Session)
+			if _, ok := note.Sessions[key]; ok {
+				continue
+			}
+			if session, ok := sources[path].Sessions[key]; ok {
+				note.Sessions[key] = session
+			}
+		}
+	}
+	return note, true, nil
+}
+
+func backfillLedgerPath(repo *gitcmd.Repo) string {
+	return filepath.Join(repo.CommonDir, "attributed", backfillLedgerFile)
+}
+
+// loadBackfillLedger reads the ledger. A damaged ledger only forgets which
+// notes were backfilled, so their conflicts stop a push as before.
+func loadBackfillLedger(repo *gitcmd.Repo) (backfillLedger, error) {
+	ledger := backfillLedger{}
+	data, err := os.ReadFile(backfillLedgerPath(repo))
+	if errors.Is(err, os.ErrNotExist) {
+		return ledger, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", backfillLedgerPath(repo), err)
+	}
+	var stored map[string]string
+	if json.Unmarshal(data, &stored) != nil {
+		return ledger, nil
+	}
+	for commit, blob := range stored {
+		if model.ValidObjectID(commit) && model.ValidObjectID(blob) {
+			ledger[commit] = blob
+		}
+	}
+	return ledger, nil
+}
+
+func saveBackfillLedger(repo *gitcmd.Repo, ledger backfillLedger) error {
+	path := backfillLedgerPath(repo)
+	if len(ledger) == 0 {
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("remove %s: %w", path, err)
+		}
+		return nil
+	}
+	data, err := json.Marshal(map[string]string(ledger))
+	if err != nil {
+		return err
+	}
+	return writeFileAtomically(path, append(data, '\n'))
+}
+
+// supersedeBackfills runs under the notes lock before a merge of remote
+// notes. A backfilled note the remote now holds too needs no ledger entry.
+// A backfilled note for which the remote holds a different note, such as
+// the GitHub Action's or another clone's, is removed, so the merge adds the
+// remote's note instead of reporting a conflict. A note that is no longer
+// the one backfilled is left alone.
+func supersedeBackfills(repo *gitcmd.Repo, remote string) ([]string, error) {
+	ledger, err := loadBackfillLedger(repo)
+	if err != nil || len(ledger) == 0 {
+		return nil, err
+	}
+	local, err := repo.ListNotes()
+	if err != nil {
+		return nil, err
+	}
+	remoteNotes, err := noteBlobs(repo, remote, "fetched remote notes")
+	if err != nil {
+		return nil, err
+	}
+	commits := slices.Sorted(maps.Keys(ledger))
+	var warnings []string
+	for _, commit := range commits {
+		blob := ledger[commit]
+		if local[commit] != blob {
+			delete(ledger, commit)
+			continue
+		}
+		remoteBlob, found := remoteNotes[commit]
+		if !found {
+			continue
+		}
+		delete(ledger, commit)
+		if remoteBlob == blob {
+			continue
+		}
+		if err := repo.DeleteNoteRef(attributionNotesRef, commit); err != nil {
+			return warnings, fmt.Errorf("replace backfilled note %s: %w", commit, err)
+		}
+		warnings = append(warnings, fmt.Sprintf("replaced the backfilled note on %s with the remote's", commit))
+	}
+	return warnings, saveBackfillLedger(repo, ledger)
+}
+
+func writeFileAtomically(path string, data []byte) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return fmt.Errorf("create %s: %w", filepath.Dir(path), err)
+	}
+	temp, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*")
+	if err != nil {
+		return fmt.Errorf("write %s: %w", path, err)
+	}
+	_, writeErr := temp.Write(data)
+	closeErr := temp.Close()
+	if err := errors.Join(writeErr, closeErr); err != nil {
+		_ = os.Remove(temp.Name())
+		return fmt.Errorf("write %s: %w", path, err)
+	}
+	if err := os.Rename(temp.Name(), path); err != nil {
+		_ = os.Remove(temp.Name())
+		return fmt.Errorf("write %s: %w", path, err)
+	}
+	return nil
+}

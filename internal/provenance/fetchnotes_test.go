@@ -3,6 +3,7 @@ package provenance
 import (
 	"errors"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -110,22 +111,20 @@ func TestFetchNotesRetriesAMissingNoteAFewTimes(t *testing.T) {
 	}
 }
 
-// A forge squash-merges a noted pull request without writing a note. The
-// first fetch brings the pull request's notes, after which the squash
-// commit resolves by content, so later commits stop fetching for it.
-func TestFetchNotesStopsOnceTheUpstreamResolvesByContent(t *testing.T) {
-	t.Parallel()
-	author, clone, repo := pulledClone(t)
+// squashMergedFeature has the author push a noted feature branch and then
+// squash-merge it into main the way a forge does, with no note on the squash
+// commit. It returns the squash commit and the feature note's file entry.
+func squashMergedFeature(t *testing.T, author string) (string, model.NoteFile) {
+	t.Helper()
 	git(t, author, "switch", "-q", "-c", "feature")
 	write(t, author, "file.txt", "base\nai\n")
 	feature := commit(t, author, "feature")
 	blob := strings.TrimSpace(git(t, author, "rev-parse", feature+":file.txt"))
-	data, err := notes.Encode(model.Note{Version: model.NoteVersion, Files: map[string]model.NoteFile{
-		"file.txt": {Blob: blob, Ranges: []model.Range{
-			{Start: 1, End: 1, Attribution: model.Attribution{Author: model.AuthorHuman}},
-			{Start: 2, End: 2, Attribution: model.Attribution{Author: model.AuthorAI, Agent: "claude", Model: "m", Session: "s"}},
-		}},
-	}})
+	file := model.NoteFile{Blob: blob, Ranges: []model.Range{
+		{Start: 1, End: 1, Attribution: model.Attribution{Author: model.AuthorHuman}},
+		{Start: 2, End: 2, Attribution: model.Attribution{Author: model.AuthorAI, Agent: "claude", Model: "m", Session: "s"}},
+	}}
+	data, err := notes.Encode(model.Note{Version: model.NoteVersion, Files: map[string]model.NoteFile{"file.txt": file}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,19 +134,96 @@ func TestFetchNotesStopsOnceTheUpstreamResolvesByContent(t *testing.T) {
 	git(t, author, "merge", "-q", "--squash", "feature")
 	squash := commit(t, author, "feature (#1)")
 	git(t, author, "push", "-q", "origin", "main")
+	return squash, file
+}
+
+// A forge squash-merges a noted pull request without writing a note. The
+// fetch after the pull brings the pull request's notes, writes the squash
+// commit's note from them, and pushes it, so later commits stop fetching
+// for it and other clones fetch the note.
+func TestFetchNotesBackfillsAndPushesTheForgeCommitNote(t *testing.T) {
+	t.Parallel()
+	author, clone, repo := pulledClone(t)
+	squash, file := squashMergedFeature(t, author)
 	git(t, clone, "pull", "-q", "--ff-only")
 
 	start := time.Now()
 	result, err := FetchNotes(repo, FetchNotesOptions{IfMissing: true, Now: start})
-	if err != nil || result.Skipped != "" || result.Merge.Added != 1 {
+	if err != nil || result.Skipped != "" || result.Merge.Added != 1 ||
+		!reflect.DeepEqual(result.Backfill.Commits, []string{squash}) || !result.Pushed {
 		t.Fatalf("first FetchNotes() = %+v, %v", result, err)
 	}
-	if _, found, err := repo.ReadNote(squash); err != nil || found {
-		t.Fatalf("squash commit note = %t, %v; the test needs it missing", found, err)
+	data, found, err := repo.ReadNote(squash)
+	if err != nil || !found {
+		t.Fatalf("squash commit note = %t, %v", found, err)
+	}
+	note, err := notes.Decode(data)
+	if err != nil || !reflect.DeepEqual(note.Files, map[string]model.NoteFile{"file.txt": file}) {
+		t.Fatalf("squash commit note = %+v, %v; want the feature note's file", note, err)
+	}
+	remote := strings.TrimSpace(git(t, clone, "remote", "get-url", "origin"))
+	if got := git(t, remote, "notes", "--ref="+attributionNotesRef, "show", squash); got != string(data) {
+		t.Fatalf("remote squash note = %q, want %q", got, data)
 	}
 	result, err = FetchNotes(repo, FetchNotesOptions{IfMissing: true, Now: start.Add(2 * time.Minute)})
-	if err != nil || result.Skipped != "upstream resolves by content" {
-		t.Fatalf("FetchNotes() after the pull request notes arrived = %+v, %v", result, err)
+	if err != nil || result.Skipped != "upstream already has a note" {
+		t.Fatalf("FetchNotes() after the backfill = %+v, %v", result, err)
+	}
+}
+
+// A backfilled note that was not pushed yields to a different note the
+// remote holds for the same commit, such as the GitHub Action's, instead of
+// failing the merge as a conflict.
+func TestMergeRemoteNotesReplacesADifferentBackfilledNote(t *testing.T) {
+	t.Parallel()
+	author, clone, repo := pulledClone(t)
+	squash, _ := squashMergedFeature(t, author)
+	git(t, clone, "pull", "-q", "--ff-only")
+	if _, err := FetchNotes(repo, FetchNotesOptions{Remote: "origin", Now: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	backfill, err := BackfillNotes(repo, squash)
+	if err != nil || !reflect.DeepEqual(backfill.Commits, []string{squash}) {
+		t.Fatalf("BackfillNotes() = %+v, %v", backfill, err)
+	}
+	git(t, author, "notes", "--ref="+attributionNotesRef, "add", "-m", "action note", squash)
+	git(t, author, "push", "-q", "origin", attributionNotesRef)
+
+	result, err := FetchNotes(repo, FetchNotesOptions{Remote: "origin", Now: time.Now()})
+	if err != nil || result.Merge.Added != 1 ||
+		!reflect.DeepEqual(result.Merge.Warnings, []string{"replaced the backfilled note on " + squash + " with the remote's"}) {
+		t.Fatalf("FetchNotes() = %+v, %v", result, err)
+	}
+	if got := noteText(t, clone, squash); got != "action note" {
+		t.Fatalf("squash commit note = %q, want the remote's", got)
+	}
+	if ledger, err := loadBackfillLedger(repo); err != nil || len(ledger) != 0 {
+		t.Fatalf("ledger after the merge = %v, %v", ledger, err)
+	}
+}
+
+// A note someone else wrote on a commit stays a conflict, even when a
+// backfill once wrote that commit's note.
+func TestMergeRemoteNotesKeepsConflictsForNotesNoLongerBackfilled(t *testing.T) {
+	t.Parallel()
+	author, clone, repo := pulledClone(t)
+	squash, _ := squashMergedFeature(t, author)
+	git(t, clone, "pull", "-q", "--ff-only")
+	if _, err := FetchNotes(repo, FetchNotesOptions{Remote: "origin", Now: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := BackfillNotes(repo, squash); err != nil {
+		t.Fatal(err)
+	}
+	git(t, clone, "notes", "--ref="+attributionNotesRef, "add", "-f", "-m", "local note", squash)
+	git(t, author, "notes", "--ref="+attributionNotesRef, "add", "-m", "action note", squash)
+	git(t, author, "push", "-q", "origin", attributionNotesRef)
+
+	if _, err := FetchNotes(repo, FetchNotesOptions{Remote: "origin", Now: time.Now()}); !errors.Is(err, gitcmd.ErrNotesConflict) {
+		t.Fatalf("FetchNotes() error = %v, want ErrNotesConflict", err)
+	}
+	if got := noteText(t, clone, squash); got != "local note" {
+		t.Fatalf("squash commit note = %q, want the local one", got)
 	}
 }
 
