@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/amichne/attributed/internal/gitcmd"
-	"github.com/amichne/attributed/internal/notes"
 )
 
 const (
@@ -37,11 +36,14 @@ type FetchNotesOptions struct {
 }
 
 // FetchNotesResult reports a fetch. Skipped explains a fetch IfMissing left
-// out.
+// out. Backfill lists the notes IfMissing wrote afterward, and Pushed tells
+// whether they reached the remote.
 type FetchNotesResult struct {
-	Remote  string
-	Skipped string
-	Merge   NotesMergeResult
+	Remote   string
+	Skipped  string
+	Merge    NotesMergeResult
+	Backfill BackfillResult
+	Pushed   bool
 }
 
 type fetchAttempt struct {
@@ -55,6 +57,12 @@ type fetchAttempt struct {
 // none. After a pull, the commits it brought carry notes only once they are
 // fetched, and a commit made before that marks the lines it inherits from
 // them untracked, so the Git hooks run this with IfMissing.
+//
+// When the upstream commit still has no note after the merge, as for a
+// commit GitHub created without the Action, IfMissing backfills the notes
+// that the pull request's notes resolve and pushes them, so later clones
+// fetch them instead of fetching again. A failed push only warns: the next
+// pre-push hook pushes them.
 func FetchNotes(repo *gitcmd.Repo, options FetchNotesOptions) (FetchNotesResult, error) {
 	upstreamRemote, upstream, tracked, err := repo.Upstream()
 	if err != nil {
@@ -82,7 +90,20 @@ func FetchNotes(repo *gitcmd.Repo, options FetchNotesOptions) (FetchNotesResult,
 		return result, err
 	}
 	result.Merge, err = MergeRemoteNotes(repo)
-	return result, err
+	if err != nil || !options.IfMissing {
+		return result, err
+	}
+	result.Backfill, err = BackfillNotes(repo, upstream)
+	if err != nil || len(result.Backfill.Commits) == 0 {
+		return result, err
+	}
+	if err := repo.PushNotes(result.Remote); err != nil {
+		result.Backfill.Warnings = append(result.Backfill.Warnings,
+			fmt.Sprintf("%v; your next push shares the backfilled notes", err))
+		return result, nil
+	}
+	result.Pushed = true
+	return result, nil
 }
 
 // fetchNeeded returns why no fetch is needed, or "" after recording the
@@ -117,11 +138,6 @@ func fetchNeeded(repo *gitcmd.Repo, upstream string, tracked bool, now time.Time
 	} else if now.Sub(attempt.Last) < fetchRetryAfter {
 		return "fetched recently", nil
 	}
-	// A forge commit that never gets a note is still resolved once the
-	// notes of what it merged are here. Failing to tell only fetches.
-	if resolved, err := resolvesByContent(repo, upstream); err == nil && resolved {
-		return "upstream resolves by content", nil
-	}
 	attempt.Attempts++
 	attempt.Last = now
 	if err := writeFetchAttempt(path, attempt); err != nil {
@@ -130,59 +146,10 @@ func fetchNeeded(repo *gitcmd.Repo, upstream string, tracked bool, now time.Time
 	return "", nil
 }
 
-// resolvesByContent reports whether every file commit changed against its
-// first parent has attribution from the local notes, as blame and the next
-// commit would find it.
-func resolvesByContent(repo *gitcmd.Repo, commit string) (bool, error) {
-	parents, err := repo.Parents(commit)
-	if err != nil {
-		return false, err
-	}
-	parent := ""
-	if len(parents) > 0 {
-		parent = parents[0]
-	}
-	changes, err := repo.Changes(commit, parent)
-	if err != nil {
-		return false, err
-	}
-	finder := notes.NewFinder(repo)
-	for _, change := range changes {
-		if change.Status == 'D' {
-			continue
-		}
-		blob, exists, err := repo.BlobID(commit, change.Path)
-		if err != nil || !exists {
-			return false, err
-		}
-		if _, found, _, err := finder.Find(commit, change.Path, blob); err != nil || !found {
-			return false, err
-		}
-	}
-	return true, nil
-}
-
 func writeFetchAttempt(path string, attempt fetchAttempt) error {
 	data, err := json.Marshal(attempt)
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return fmt.Errorf("create %s: %w", filepath.Dir(path), err)
-	}
-	temp, err := os.CreateTemp(filepath.Dir(path), fetchAttemptFile+".*")
-	if err != nil {
-		return fmt.Errorf("write %s: %w", path, err)
-	}
-	_, writeErr := temp.Write(append(data, '\n'))
-	closeErr := temp.Close()
-	if err := errors.Join(writeErr, closeErr); err != nil {
-		_ = os.Remove(temp.Name())
-		return fmt.Errorf("write %s: %w", path, err)
-	}
-	if err := os.Rename(temp.Name(), path); err != nil {
-		_ = os.Remove(temp.Name())
-		return fmt.Errorf("write %s: %w", path, err)
-	}
-	return nil
+	return writeFileAtomically(path, append(data, '\n'))
 }

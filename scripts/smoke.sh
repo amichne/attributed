@@ -534,6 +534,27 @@ no_action_case() {
   if grep -q untracked <<<"$blame"; then
     fail "$label: commit after pull marked inherited lines untracked: $blame"
   fi
+
+  # The pull's notes fetch wrote notes for the forge's commits from the pull
+  # request's notes and pushed them, so a tool that reads the notes ref
+  # directly finds them. The commit that moved other.txt has no note to
+  # resolve from, so it gets none.
+  local forged=("$merged")
+  if [[ "$method" == rebase ]]; then
+    forged+=("$(git -C "$dir/dev" rev-parse "$merged^")")
+  fi
+  local commit note
+  for commit in "${forged[@]}"; do
+    note="$(git --git-dir="$dir/remote.git" notes --ref=attributed show "$commit" 2>/dev/null)" ||
+      fail "$label: the remote has no backfilled note for $commit"
+    require "$label: backfilled note names the session" "$note" '"session":"noact"'
+  done
+  if [[ "$main_change" == other-file ]]; then
+    commit="$(git -C "$dir/dev" log -1 --format=%H -- other.txt)"
+    if git --git-dir="$dir/remote.git" notes --ref=attributed show "$commit" >/dev/null 2>&1; then
+      fail "$label: backfilled a note for the commit no note explains"
+    fi
+  fi
 }
 
 for method in squash rebase merge; do

@@ -81,6 +81,8 @@ Without the workflow, `blame` and later commits still resolve a commit GitHub cr
 
 Notes that disagree about the same path and blob resolve nothing. Each clone keeps an index of the files every note records in `.git/attributed/content-index.json`, so it reads only new notes. The index is a cache: the notes themselves decide every answer.
 
+The first clone to pull such a commit also writes its note and pushes it, so tools that read `refs/notes/attributed` directly see it without the workflow. Each file the commit changed must resolve, or the commit gets no note. A commit someone pushed without git-attributed has no note to resolve from and stays without one. A note written this way holds only what `blame` would find anyway. If the remote has a different note for the commit, such as the action's, the remote's note replaces it at the next fetch or push instead of stopping the push as a conflict. The clone lists those commits in `.git/attributed/backfilled-notes.json`.
+
 | Input | Default | Effect |
 | --- | --- | --- |
 | `version` | The release the action shipped with | git-attributed release tag to run |
@@ -88,7 +90,7 @@ Notes that disagree about the same path and blob resolve nothing. Each clone kee
 | `mode` | `auto` | `squash` or `rebase` to skip detection |
 | `verify-attestation` | `true` | `false` skips the attestation check; the checksum is always checked |
 
-A commit made on top of a pulled merge builds on that merge's note. So after `git pull`, the `post-merge` or `post-rewrite` hook fetches `refs/notes/attributed` from the branch's upstream remote when the pulled commit has no note yet and its files do not already resolve from the local notes. If the files still do not resolve, for example because the action had not finished when you pulled, the `post-commit` hook tries again before annotating, up to three times a minute apart. A commit that still finds no note marks the lines it inherits from the merge as `untracked`. `--local-notes` turns the fetch off, along with the push. To fetch by hand:
+A commit made on top of a pulled merge builds on that merge's note. So after `git pull`, the `post-merge` or `post-rewrite` hook fetches `refs/notes/attributed` from the branch's upstream remote when the pulled commit has no note yet. If it still has none, the hook writes the notes the pull request's notes resolve and pushes them. A failed push only warns, and your next push shares them. If the commit still has no note, for example because the pull request's notes had not arrived when you pulled, the `post-commit` hook tries again before annotating, up to three times a minute apart. A commit that still finds no note marks the lines it inherits from the merge as `untracked`. `--local-notes` turns the fetch off, along with the push. To fetch by hand:
 
 ```bash
 git attributed fetch-notes
