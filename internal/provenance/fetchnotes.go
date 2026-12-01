@@ -13,9 +13,9 @@ import (
 
 const (
 	// fetchRetryAfter and fetchMaxAttempts bound the fetches for one
-	// upstream commit that has no note yet, for example while the GitHub
-	// Action is still writing it, so later commits retry a few times
-	// instead of fetching on every commit.
+	// upstream commit that has no note yet, for example before another
+	// clone pushes its notes, so later commits retry a few times instead
+	// of fetching on every commit.
 	fetchRetryAfter  = time.Minute
 	fetchMaxAttempts = 3
 	fetchAttemptFile = "notes-fetch.json"
