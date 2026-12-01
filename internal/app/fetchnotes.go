@@ -21,7 +21,7 @@ const fetchNotesUsage = "Usage: git-attributed fetch-notes [--remote NAME] [--if
 	"pull, a rebase, or a commit, so the commits a pull brought carry their\n" +
 	"notes before the next commit builds on them.\n\n" +
 	"When the upstream commit still has no note, as for a squash, rebase, or\n" +
-	"merge commit GitHub made without the Action, --if-missing writes the\n" +
+	"merge commit GitHub made, which runs no hooks, --if-missing writes the\n" +
 	"notes that the pull request's notes resolve exactly and pushes them to\n" +
 	"the remote. A commit with a file that does not resolve gets no note."
 

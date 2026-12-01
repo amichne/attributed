@@ -4,8 +4,6 @@ name: Release
 # CHANGELOG.md, computed from Conventional Commit titles on main. Merging it
 # tags the release and creates the GitHub release; GoReleaser then builds,
 # uploads, and attests the archives and commits the cask to amichne/homebrew-tap.
-# Last, the action-pin job moves this repository's attribution workflow to the
-# new release.
 
 on:
   push:
@@ -152,66 +150,3 @@ jobs:
         uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
         with:
           subject-path: dist/*.tar.gz
-
-  # The attribution workflow runs the published action, so it can move to a
-  # release only once that release exists: the release pull request's own
-  # merge runs the workflow before then. After the tap update, this job
-  # installs the release the way the action does and moves the pin in a pull
-  # request that it merges.
-  action-pin:
-    name: Move the attribution workflow to ${{ inputs.tag || needs.release-please.outputs.tag_name }}
-    needs:
-      - release-please
-      - publish
-    if: ${{ !cancelled() && needs.publish.result == 'success' }}
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-      pull-requests: write
-    env:
-      TAG: ${{ inputs.tag || needs.release-please.outputs.tag_name }}
-      GH_TOKEN: ${{ github.token }}
-    steps:
-      - name: Check out main
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          ref: main
-          persist-credentials: false
-
-      - name: Install the release as the action does
-        env:
-          ATTRIBUTED_VERSION: ${{ env.TAG }}
-          ATTRIBUTED_VERIFY_ATTESTATION: 'true'
-        run: bash action/install.sh
-
-      - name: Check the installed version
-        run: |
-          installed="$(git-attributed version)"
-          if [ "$installed" != "git-attributed $TAG" ]; then
-            echo "::error::installed $installed, want git-attributed $TAG"
-            exit 1
-          fi
-
-      - name: Bump the pin in a pull request
-        env:
-          GIT_CONFIG_COUNT: '1'
-          GIT_CONFIG_KEY_0: credential.helper
-          GIT_CONFIG_VALUE_0: '!gh auth git-credential'
-        run: |
-          set -euo pipefail
-          result="$(bash scripts/bump-action-pin.sh "$TAG")"
-          echo "$result"
-          case "$result" in kept*) exit 0 ;; esac
-          branch="release-action-pin-$TAG"
-          title="chore: bump the action pin to $TAG"
-          git switch --quiet -c "$branch"
-          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
-            commit --quiet -am "$title"
-          # A re-run replaces the branch an earlier attempt left behind.
-          git push --quiet --force origin "HEAD:refs/heads/$branch"
-          url="$(gh pr list --head "$branch" --state open --json url --jq '.[0].url // empty')"
-          if [ -z "$url" ]; then
-            url="$(gh pr create --base main --head "$branch" --title "$title" \
-              --body "Moves .github/workflows/attribution.yml to the $TAG release, which this workflow installed and verified.")"
-          fi
-          gh pr merge "$url" --squash --delete-branch

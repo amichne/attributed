@@ -59,7 +59,7 @@ type fetchAttempt struct {
 // them untracked, so the Git hooks run this with IfMissing.
 //
 // When the upstream commit still has no note after the merge, as for a
-// commit GitHub created without the Action, IfMissing backfills the notes
+// commit GitHub created, where no hooks run, IfMissing backfills the notes
 // that the pull request's notes resolve and pushes them, so later clones
 // fetch them instead of fetching again. A failed push only warns: the next
 // pre-push hook pushes them.

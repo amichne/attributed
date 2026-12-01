@@ -18,8 +18,8 @@ Claude Code, Codex, Copilot, Factory, and Devin call a hook before and after eve
 | Line-level attribution | Every line is human, AI with agent and model, or AI edited by a person |
 | Per-session metrics | Lines each agent session added, deleted, kept, and had overwritten |
 | Verifiable | Each note names the blob it describes; `git attributed verify` checks notes against commits |
-| Follows history | Attribution survives amend, rebase, reset, stash, and GitHub's squash and rebase merges |
-| Plain Git | Notes live in `refs/notes/attributed`. No service, daemon, or network traffic of its own |
+| Follows history | Attribution survives amend, rebase, reset, stash, and GitHub's squash, rebase, and merge commits, with nothing installed on GitHub |
+| Plain Git | Notes live in `refs/notes/attributed`. No service or daemon; notes move only with your own pulls and pushes |
 | Never blocks work | Commits land and agents keep working when annotation fails or the binary is missing |
 
 ## Quick start
@@ -37,6 +37,12 @@ git attributed verify
 ```
 
 Notes are pushed with your commits. Add `--local-notes` to keep them on your machine.
+
+## Nothing to install on GitHub
+
+GitHub runs no hooks when it squashes, rebases, or merges a pull request, so the commits it creates start without a note. Comparable tools rewrite notes on the server: [Git AI](https://usegitai.com/docs/cli/ci-workflows) and [Agent Blame](https://mesa.dev/blog/agentblame-deep-dive) each add a GitHub Actions workflow to every repository, which runs on merge and pushes notes, and Git AI's needs `contents: write`.
+
+Attributed resolves those commits in the clone instead. Every note records the blob it describes, so a file GitHub merged unchanged takes the pull request's note by content. A file main also changed is reconstructed and checked against a recorded blob, and renamed files are followed through their earlier names. The first clone to pull the merge pushes the commit's note for everyone else. There is no workflow, token, or app to install, review, or keep current. [Merges on GitHub](/git#merges-on-github) covers how it works and where it stops.
 
 ## Next
 

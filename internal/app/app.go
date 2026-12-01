@@ -158,12 +158,6 @@ func commands() []*command {
 			run: runImport,
 		},
 		{
-			name:  "forge-merge",
-			short: "write notes for commits a forge merge created",
-			usage: forgeMergeUsage,
-			run:   runForgeMerge,
-		},
-		{
 			name:  "fetch-notes",
 			short: "fetch and merge attribution notes from a remote",
 			usage: fetchNotesUsage,
@@ -172,18 +166,14 @@ func commands() []*command {
 		{
 			name:  "setup",
 			short: "choose and install agent and Git hooks",
-			usage: "Usage: git-attributed setup [--agent AGENTS] [--git=false] [--local-notes] [--user|--project] [--workflow] [--yes]\n\n" +
+			usage: "Usage: git-attributed setup [--agent AGENTS] [--git=false] [--local-notes] [--user|--project] [--yes]\n\n" +
 				"Install agent and Git hooks. Every agent and Git start selected; setup\n" +
 				"does not look at your system to guess which agents you use.\n" +
 				"On a terminal, setup shows the selection to change, asks for the\n" +
 				"agent scope and note sharing, and confirms before writing; the flags\n" +
 				"set what starts selected. With --yes, or when stdin or stderr is not\n" +
 				"a terminal, setup installs the flags' selection without prompts.\n" +
-				"AGENTS takes the same values as install-hooks; the default is all.\n" +
-				"--workflow also writes " + workflowPath + ", which runs\n" +
-				"the attribution GitHub Action after merges on GitHub. On a terminal,\n" +
-				"setup offers it when a remote points at GitHub. An existing file there\n" +
-				"is never replaced.",
+				"AGENTS takes the same values as install-hooks; the default is all.",
 			run: runSetup,
 		},
 		{

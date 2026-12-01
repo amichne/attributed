@@ -244,14 +244,13 @@ func TestSetupLinePromptCancelsAtEndOfInput(t *testing.T) {
 func TestSetupUsageErrors(t *testing.T) {
 	t.Parallel()
 	for name, args := range map[string][]string{
-		"conflicting scope":         {"--user", "--project"},
-		"unknown agent":             {"--agent", "cursor"},
-		"nothing selected":          {"--agent", "none", "--git=false"},
-		"local notes without git":   {"--git=false", "--local-notes"},
-		"workflow with local notes": {"--workflow", "--local-notes"},
-		"workflow without git":      {"--workflow", "--git=false"},
-		"positional argument":       {"now"},
-		"unknown flag":              {"--template"},
+		"conflicting scope":       {"--user", "--project"},
+		"unknown agent":           {"--agent", "cursor"},
+		"nothing selected":        {"--agent", "none", "--git=false"},
+		"local notes without git": {"--git=false", "--local-notes"},
+		"removed workflow flag":   {"--workflow"},
+		"positional argument":     {"now"},
+		"unknown flag":            {"--template"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

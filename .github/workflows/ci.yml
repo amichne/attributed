@@ -162,8 +162,8 @@ jobs:
         with:
           persist-credentials: false
 
-      # Audits the workflows, the published action, and the toolchain
-      # action with zizmor.yml, and fails on any finding.
+      # Audits the workflows and the toolchain action with zizmor.yml, and
+      # fails on any finding.
       - name: Audit with zizmor
         uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
         with:

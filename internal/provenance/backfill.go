@@ -222,7 +222,7 @@ func saveBackfillLedger(repo *gitcmd.Repo, ledger backfillLedger) error {
 // supersedeBackfills runs under the notes lock before a merge of remote
 // notes. A backfilled note the remote now holds too needs no ledger entry.
 // A backfilled note for which the remote holds a different note, such as
-// the GitHub Action's or another clone's, is removed, so the merge adds the
+// one another clone backfilled first, is removed, so the merge adds the
 // remote's note instead of reporting a conflict. A note that is no longer
 // the one backfilled is left alone.
 func supersedeBackfills(repo *gitcmd.Repo, remote string) ([]string, error) {

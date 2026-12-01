@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/amichne/attributed/internal/gitcmd"
 	"github.com/amichne/attributed/internal/hooks"
 	"github.com/amichne/attributed/internal/preset"
 )
@@ -52,12 +51,6 @@ type setupPlan struct {
 	git        bool
 	user       bool
 	localNotes bool
-	// workflow writes the GitHub Actions workflow that runs the
-	// attribution action after merges on GitHub.
-	workflow bool
-	// githubRemote marks a repository with a GitHub remote, where the
-	// interactive flow offers the workflow.
-	githubRemote bool
 }
 
 func (plan setupPlan) agentValue() string {
@@ -86,9 +79,6 @@ func (plan setupPlan) command() string {
 	if plan.localNotes && plan.git {
 		parts = append(parts, "--local-notes")
 	}
-	if plan.workflow {
-		parts = append(parts, "--workflow")
-	}
 	return strings.Join(parts, " ")
 }
 
@@ -98,10 +88,6 @@ func (plan setupPlan) validate() error {
 	}
 	if plan.localNotes && !plan.git {
 		return errors.New("--local-notes requires Git hooks")
-	}
-	// The action rebuilds notes from the pull request's pushed notes.
-	if plan.workflow && (!plan.git || plan.localNotes) {
-		return errors.New("--workflow requires Git hooks that push notes, without --local-notes")
 	}
 	return nil
 }
@@ -122,11 +108,6 @@ func runSetup(env *Env, command *command, args []string) (int, error) {
 	if err != nil {
 		return operationalError(env, command.name, err)
 	}
-	repo, repoErr := gitcmd.Discover(dir)
-	if plan.workflow && repoErr != nil {
-		return operationalError(env, command.name, fmt.Errorf("--workflow needs a Git repository: %w", repoErr))
-	}
-	plan.githubRemote = repoErr == nil && hasGitHubRemote(repo)
 	if env.Interactive && !yes {
 		plan, err = promptSetup(env, plan)
 		if errors.Is(err, errSetupCanceled) {
@@ -143,20 +124,6 @@ func runSetup(env *Env, command *command, args []string) (int, error) {
 		return operationalError(env, command.name, err)
 	}
 	writeInstallResult(env, options, result)
-	if plan.workflow {
-		path, outcome, err := writeWorkflow(repo.Root)
-		if err != nil {
-			return operationalError(env, command.name, err)
-		}
-		switch outcome {
-		case workflowCreated:
-			fmt.Fprintf(env.Stdout, "wrote %s; commit and push it to run the attribution action after merges on GitHub\n", path)
-		case workflowUnchanged:
-			fmt.Fprintf(env.Stdout, "%s already runs the attribution action\n", path)
-		default:
-			fmt.Fprintf(env.Stdout, "kept the existing %s; compare it with %s\n", path, workflowDocsURL)
-		}
-	}
 	return ExitSuccess, nil
 }
 
@@ -169,7 +136,6 @@ func parseSetupFlags(command *command, args []string) (setupPlan, bool, error) {
 	user := flags.Bool("user", false, "use user agent configuration")
 	project := flags.Bool("project", false, "use project agent configuration")
 	yes := flags.Bool("yes", false, "skip prompts and apply flags and defaults")
-	workflow := flags.Bool("workflow", false, "write the GitHub Actions workflow for merges on GitHub")
 	if err := flags.Parse(args); err != nil {
 		return setupPlan{}, false, err
 	}
@@ -183,7 +149,7 @@ func parseSetupFlags(command *command, args []string) (setupPlan, bool, error) {
 	if err != nil {
 		return setupPlan{}, false, err
 	}
-	plan := setupPlan{agents: agents, git: *gitHook, user: *user, localNotes: *localNotes, workflow: *workflow}
+	plan := setupPlan{agents: agents, git: *gitHook, user: *user, localNotes: *localNotes}
 	if err := plan.validate(); err != nil {
 		return setupPlan{}, false, err
 	}
@@ -258,15 +224,6 @@ func setupFlow(prompt setupPrompter, plan setupPlan) (setupPlan, error) {
 			return setupPlan{}, err
 		}
 		next.localNotes = !share
-	}
-	next.githubRemote = plan.githubRemote
-	if next.git && !next.localNotes && (plan.githubRemote || plan.workflow) {
-		prompt.note("GitHub runs no hooks when it squashes or rebases a pull request.")
-		add, err := prompt.confirm("Add a workflow that writes notes for merges on GitHub?", true)
-		if err != nil {
-			return setupPlan{}, err
-		}
-		next.workflow = add
 	}
 	prompt.note("Same setup without prompts: " + next.command())
 	install, err := prompt.confirm("Install these hooks?", true)

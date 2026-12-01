@@ -172,8 +172,8 @@ func TestFetchNotesBackfillsAndPushesTheForgeCommitNote(t *testing.T) {
 }
 
 // A backfilled note that was not pushed yields to a different note the
-// remote holds for the same commit, such as the GitHub Action's, instead of
-// failing the merge as a conflict.
+// remote holds for the same commit, such as one another clone backfilled
+// first, instead of failing the merge as a conflict.
 func TestMergeRemoteNotesReplacesADifferentBackfilledNote(t *testing.T) {
 	t.Parallel()
 	author, clone, repo := pulledClone(t)
