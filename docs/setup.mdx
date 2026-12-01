@@ -15,6 +15,16 @@ keywords:
 brew install amichne/tap/git-attributed
 ```
 
+To upgrade, refresh the tap first. `brew install` and `brew upgrade` only see the versions in your local copy of the tap, which Homebrew refreshes at most once a day on its own, or never when `HOMEBREW_NO_AUTO_UPDATE` is set:
+
+```bash
+brew update
+brew upgrade --cask amichne/tap/git-attributed
+git attributed version
+```
+
+If the version stays the same, `git -C "$(brew --repo amichne/tap)" log -1 --oneline` shows the newest release your tap knows about. A tap cloned from a [mirror](#install-through-a-homebrew-mirror) gets new releases only after the mirror syncs.
+
 Or build it with Go 1.24 or later and put `$(go env GOPATH)/bin`, or `$(go env GOBIN)` if you set it, on `PATH`:
 
 ```bash
