@@ -39,42 +39,7 @@ Agent hooks go in each agent's own hook file, listed in [Setup](/setup#agent-req
 
 ## Merges on GitHub
 
-GitHub creates squash commits, rebased commits, and merge commits on its own servers, where no hooks run, so those commits get no note. The Attributed GitHub Action writes them. After a pull request merges, it reprojects the notes your clones pushed for the pull request's commits onto the commits GitHub created, then pushes `refs/notes/attributed`.
-
-`git attributed setup --workflow` writes this workflow, and setup offers it on a terminal. Commit and push the file to turn it on.
-
-{/* x-release-please-start-version */}
-
-```yaml .github/workflows/attribution.yml
-name: Attribution
-on:
-  pull_request:
-    types: [closed]
-permissions:
-  contents: write
-concurrency:
-  group: attributed-notes
-  cancel-in-progress: false
-jobs:
-  notes:
-    if: github.event.pull_request.merged
-    runs-on: ubuntu-latest
-    steps:
-      - uses: amichne/attributed@v0.5.0
-```
-
-{/* x-release-please-end */}
-
-The action first ships in v0.3.0. Each run:
-
-- Downloads the git-attributed release that matches the action version. It checks the archive against `checksums.txt` and verifies its build provenance attestation before running it.
-- Tells a squash merge from a rebase merge by patch ID, and handles a merge commit like a squash. Lines the main branch changed while the pull request was open keep the attribution of main's notes. Lines that no note explains are `untracked`.
-- Pushes only `refs/notes/attributed`. If someone else pushed notes in the meantime, it merges them the way the `pre-push` hook does and retries. A conflicting note stops the run and changes nothing.
-- Skips pull requests that closed without merging, and pull requests from forks, whose notes never reach this repository.
-
-The pull request's own notes must be on GitHub, which the `pre-push` hook handles unless you installed with `--local-notes`.
-
-Without the workflow, `blame` and later commits still resolve a commit GitHub created, from the pull request's notes. A clone needs those notes, not the pull request's commits, so it works after GitHub deletes the branch:
+GitHub creates squash commits, rebased commits, and merge commits on its own servers, where no hooks run, so those commits get no note. Attributed needs nothing installed on GitHub to attribute them: no workflow, token, or app. Notes record the blob each file had, so a clone resolves GitHub's commits by content from the pull request's notes. It needs those notes, which the `pre-push` hook pushes with the pull request's branch unless you installed with `--local-notes`, but not the pull request's commits, so it works after GitHub deletes the branch:
 
 - **A file main did not change.** Each note records the blob it describes. The file in GitHub's commit is byte-identical to the one the pull request's note recorded at the same path, so that note applies as it is.
 - **A file main also changed.** The merged content is new, so no note recorded it. Git undoes main's changes since an earlier version of the file, which recovers the pull request's own content. When that content hashes to a blob a note recorded at the same path, the reconstruction is exact: lines from the pull request take its note, and the rest keep main's attribution. Lines that neither side explains, such as a conflict resolved in GitHub's editor, are `untracked`. Reconstruction needs Git 2.43 or later.
@@ -82,26 +47,14 @@ Without the workflow, `blame` and later commits still resolve a commit GitHub cr
 
 Notes that disagree about the same path and blob resolve nothing. Each clone keeps an index of the files every note records in `.git/attributed/content-index.json`, so it reads only new notes, and history walks skip notes that do not record the file they look for. The index is a cache: only the notes themselves attribute a line. The first lookup in a clone reads every note once to build it.
 
-The first clone to pull such a commit also writes its note and pushes it, so tools that read `refs/notes/attributed` directly see it without the workflow. Each file the commit changed must resolve, or the commit gets no note. A commit someone pushed without git-attributed has no note to resolve from and stays without one. A note written this way holds only what `blame` would find anyway. If the remote has a different note for the commit, such as the action's, the remote's note replaces it at the next fetch or push instead of stopping the push as a conflict. The clone lists those commits in `.git/attributed/backfilled-notes.json`.
+The first clone to pull such a commit also writes its note and pushes it, so later clones fetch it and tools that read `refs/notes/attributed` directly see it. Each file the commit changed must resolve, or the commit gets no note. A commit someone pushed without git-attributed has no note to resolve from and stays without one. A note written this way holds only what `blame` would find anyway. If two clones write different notes for the same commit, the one that reached the remote first replaces the other at the next fetch or push instead of stopping the push as a conflict. Each clone lists the commits it wrote notes for in `.git/attributed/backfilled-notes.json`.
 
-| Input | Default | Effect |
-| --- | --- | --- |
-| `version` | The release the action shipped with | git-attributed release tag to run |
-| `token` | `github.token` | Token for fetching and pushing notes; needs `contents: write` |
-| `mode` | `auto` | `squash` or `rebase` to skip detection |
-| `verify-attestation` | `true` | `false` skips the attestation check; the checksum is always checked |
+Pull requests from forks stay `untracked`: their notes go to the fork, so they never reach this repository.
 
 A commit made on top of a pulled merge builds on that merge's note. So after `git pull`, the `post-merge` or `post-rewrite` hook fetches `refs/notes/attributed` from the branch's upstream remote when the pulled commit has no note yet. If it still has none, the hook writes the notes the pull request's notes resolve and pushes them. A failed push only warns, and your next push shares them. If the commit still has no note, for example because the pull request's notes had not arrived when you pulled, the `post-commit` hook tries again before annotating, up to three times a minute apart. A commit that still finds no note marks the lines it inherits from the merge as `untracked`. `--local-notes` turns the fetch off, along with the push. To fetch by hand:
 
 ```bash
 git attributed fetch-notes
-```
-
-To do the same work by hand, for example for a merge that happened before you added the workflow, run `forge-merge` in a clone that has the pull request's commits and notes, then push the notes:
-
-```bash
-git attributed forge-merge --source <pull request head> --target <merge result>
-git push origin refs/notes/attributed
 ```
 
 ## Use plain Git

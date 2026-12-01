@@ -60,7 +60,7 @@ Run setup from the repository:
 git attributed setup
 ```
 
-Every agent and the Git hooks start selected. Setup does not inspect your machine to guess which agents you use. In a terminal, move with the arrow keys or `j` and `k`, toggle with space, and press Enter. Setup then asks where agent hooks go and whether to push notes. When notes are pushed and a remote points at GitHub, it offers the workflow for [merges on GitHub](/git#merges-on-github). It prints the equivalent non-interactive command and confirms before writing. `q` or Ctrl-C leaves without changes.
+Every agent and the Git hooks start selected. Setup does not inspect your machine to guess which agents you use. In a terminal, move with the arrow keys or `j` and `k`, toggle with space, and press Enter. Setup then asks where agent hooks go and whether to push notes. It prints the equivalent non-interactive command and confirms before writing. `q` or Ctrl-C leaves without changes.
 
 When stdin or stderr is not a terminal, or with `--yes`, setup installs from the flags without prompting:
 
@@ -70,7 +70,6 @@ When stdin or stderr is not a terminal, or with `--yes`, setup installs from the
 | `--git` | `true` | `--git=false` skips the Git hooks |
 | `--user` / `--project` | `--project` | Write agent hooks to user-level or repository settings |
 | `--local-notes` | off | Keep notes local; skip the `pre-push` hook and the notes fetch after a pull |
-| `--workflow` | off | Write `.github/workflows/attribution.yml`, which runs the [GitHub Action](/git#merges-on-github). An existing file is never replaced |
 | `--yes` | off | Skip prompts on a terminal |
 
 ```bash

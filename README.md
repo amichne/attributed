@@ -27,8 +27,8 @@ Attribution comes from what the agent reported at edit time. Nothing is inferred
 | Line-level attribution | Every line is human, AI with agent and model, or AI edited by a person |
 | Per-session metrics | Lines each agent session added, deleted, kept, and had overwritten |
 | Verifiable | Each note names the blob it describes; `git attributed verify` checks notes against commits |
-| Follows history | Attribution survives amend, rebase, reset, stash, and GitHub's squash and rebase merges |
-| Plain Git | Notes live in `refs/notes/attributed`. No service, daemon, or network traffic of its own |
+| Follows history | Attribution survives amend, rebase, reset, stash, and GitHub's squash, rebase, and merge commits, with nothing installed on GitHub |
+| Plain Git | Notes live in `refs/notes/attributed`. No service or daemon; notes move only with your own pulls and pushes |
 | Never blocks work | Commits land and agents keep working when annotation fails or the binary is missing |
 
 Supported agents: Claude Code, Factory Droid, Codex, GitHub Copilot CLI and VS Code, and Devin. Hook files for Cursor, Windsurf, Grok, OpenCode, and Gemini CLI are in [`marketplace/harness`](marketplace/harness/README.md).
@@ -55,25 +55,17 @@ Setup selects every agent and the Git hooks, lets you adjust the selection, and 
 
 Notes are pushed with your commits. Add `--local-notes` to keep them on your machine.
 
-GitHub runs no hooks when it squashes, rebases, or merges a pull request. Clones still resolve the commits it creates from the pull request's notes, including files main changed in the meantime. The first clone to pull such a commit writes its note and pushes it. To have GitHub write those notes instead, add the GitHub Action:
+## Merges on GitHub, with nothing installed on GitHub
 
-<!-- x-release-please-start-version -->
-```yaml
-on:
-  pull_request:
-    types: [closed]
-permissions:
-  contents: write
-jobs:
-  notes:
-    if: github.event.pull_request.merged
-    runs-on: ubuntu-latest
-    steps:
-      - uses: amichne/attributed@v0.5.0
-```
-<!-- x-release-please-end -->
+GitHub runs no hooks when it squashes, rebases, or merges a pull request, so the commits it creates have no note. Comparable tools fix that on the server: [Git AI](https://usegitai.com/docs/cli/ci-workflows) and [Agent Blame](https://mesa.dev/blog/agentblame-deep-dive) each add a GitHub Actions workflow to every repository, which runs on merge and pushes rewritten notes, and Git AI's needs `contents: write`.
 
-`git attributed setup --workflow` writes this file. [Merges on GitHub](https://attributed.michne.com/git#merges-on-github) covers what it checks and its inputs.
+Attributed needs no workflow, token, or app. It identifies file content by blob, not by commit:
+
+- A file in GitHub's commit that matches the pull request's version byte for byte takes that version's note as it is.
+- A file main also changed is reconstructed: Git undoes main's changes to recover the pull request's content, and the result must hash to a blob a note recorded.
+- Renamed files are followed through their earlier names.
+
+The first clone to pull the merge writes the commit's note and pushes it, so later clones and tools that read the notes directly find it. [Merges on GitHub](https://attributed.michne.com/git#merges-on-github) has the details and limits.
 
 ## Development
 
@@ -83,7 +75,7 @@ go build -o git-attributed ./cmd/git-attributed && ATTRIBUTED_BIN=./git-attribut
 zizmor .
 ```
 
-Pull request titles follow [Conventional Commits](https://www.conventionalcommits.org/). [release-please](https://github.com/googleapis/release-please) turns them into a release pull request; merging it publishes the release, GoReleaser builds the archives and updates the Homebrew cask, and the release workflow then moves this repository's own attribution workflow to the new action release. `bash scripts/cask-smoke.sh` installs that cask from a local mirror.
+Pull request titles follow [Conventional Commits](https://www.conventionalcommits.org/). [release-please](https://github.com/googleapis/release-please) turns them into a release pull request; merging it publishes the release, and GoReleaser builds the archives and updates the Homebrew cask. `bash scripts/cask-smoke.sh` installs that cask from a local mirror.
 
 `marketplace/` and `commands/` are generated from `integrations/`; see the [projection guide](tools/projection/README.md). `vhs docs/assets/blame.tape` re-records the demo.
 

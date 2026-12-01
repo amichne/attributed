@@ -187,10 +187,11 @@ func TestRunVersionInjected(t *testing.T) {
 
 // TestRemovedCommandsAreUnknown records the commands that Attributed
 // removed from the upstream CLI: reports, dashboards, disclosure, forge
-// workflows, and self-update. Each must now fail dispatch as unknown.
+// workflows, and self-update, and forge-merge, which only the removed
+// GitHub Action ran. Each must now fail dispatch as unknown.
 func TestRemovedCommandsAreUnknown(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"dashboard", "stats", "check", "disclosure", "ci", "update"} {
+	for _, name := range []string{"dashboard", "stats", "check", "disclosure", "ci", "update", "forge-merge"} {
 		var stdout, stderr bytes.Buffer
 		env := &Env{Stdin: &bytes.Buffer{}, Stdout: &stdout, Stderr: &stderr}
 		code, err := Run([]string{name}, env)

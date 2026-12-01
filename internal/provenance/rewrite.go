@@ -131,30 +131,6 @@ func applyRewriteMapping(repo *gitcmd.Repo, mapping rewrite.Mapping) (RewriteRes
 	return remapRewriteState(repo, mapping, dataStore, state, result, completed, blocked)
 }
 
-// ReprojectNotes writes the note of each new commit in pairs from the notes
-// of its old commits, as a rebase would, and changes nothing else. Unlike a
-// rewrite hook, it leaves the worktree's state and checkpoints alone, so it
-// is safe for commits that a forge created outside this worktree.
-func ReprojectNotes(repo *gitcmd.Repo, pairs []rewrite.Pair) (RewriteResult, error) {
-	if repo == nil {
-		return RewriteResult{}, errors.New("rewrite repository is nil")
-	}
-	objectIDLength, err := repo.ObjectIDLength()
-	if err != nil {
-		return RewriteResult{}, err
-	}
-	mapping, err := rewrite.NewMappingForLength(pairs, objectIDLength)
-	if err != nil {
-		return RewriteResult{}, err
-	}
-	commonLock, err := lock.Acquire(filepath.Join(repo.CommonDir, "attributed", "notes.lock"), lockTimeout)
-	if err != nil {
-		return RewriteResult{}, err
-	}
-	defer commonLock.Release()
-	return reprojectNotes(repo, mapping, map[string]bool{}, map[string]bool{})
-}
-
 // reprojectNotes writes reprojected notes for the new commits of mapping. It
 // marks in completed each new commit that received a note and in blocked
 // each one that kept a different existing note. The caller holds the common
