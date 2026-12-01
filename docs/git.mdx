@@ -74,7 +74,12 @@ The action first ships in v0.3.0. Each run:
 
 The pull request's own notes must be on GitHub, which the `pre-push` hook handles unless you installed with `--local-notes`.
 
-Without the workflow, a commit GitHub created still resolves most of its lines. Each note records the blob it describes, so when a file in that commit is byte-identical to a file a pull request note recorded at the same path, `blame` and later commits use that note. This works even in a clone that never fetched the pull request's branch, as long as it has the notes. A file that main also changed while the pull request was open has new content that no note recorded, so its lines are `untracked` until the workflow or `forge-merge` writes a note. Two notes that disagree about the same path and blob resolve nothing.
+Without the workflow, `blame` and later commits still resolve a commit GitHub created, from the pull request's notes. A clone needs those notes, not the pull request's commits, so it works after GitHub deletes the branch:
+
+- **A file main did not change.** Each note records the blob it describes. The file in GitHub's commit is byte-identical to the one the pull request's note recorded at the same path, so that note applies as it is.
+- **A file main also changed.** The merged content is new, so no note recorded it. Git undoes main's changes since an earlier version of the file, which recovers the pull request's own content. When that content hashes to a blob a note recorded at the same path, the reconstruction is exact: lines from the pull request take its note, and the rest keep main's attribution. Lines that neither side explains, such as a conflict resolved in GitHub's editor, are `untracked`. Reconstruction needs Git 2.43 or later.
+
+Notes that disagree about the same path and blob resolve nothing. Each clone keeps an index of the files every note records in `.git/attributed/content-index.json`, so it reads only new notes. The index is a cache: the notes themselves decide every answer.
 
 | Input | Default | Effect |
 | --- | --- | --- |
@@ -83,7 +88,7 @@ Without the workflow, a commit GitHub created still resolves most of its lines. 
 | `mode` | `auto` | `squash` or `rebase` to skip detection |
 | `verify-attestation` | `true` | `false` skips the attestation check; the checksum is always checked |
 
-A commit made on top of a pulled merge builds on that merge's note. So after `git pull`, the `post-merge` or `post-rewrite` hook fetches `refs/notes/attributed` from the branch's upstream remote when the pulled commit has no note yet. If the action had not finished when you pulled, the `post-commit` hook tries again before annotating, up to three times a minute apart. A commit that still finds no note marks the lines it inherits from the merge as `untracked`. `--local-notes` turns the fetch off, along with the push. To fetch by hand:
+A commit made on top of a pulled merge builds on that merge's note. So after `git pull`, the `post-merge` or `post-rewrite` hook fetches `refs/notes/attributed` from the branch's upstream remote when the pulled commit has no note yet and its files do not already resolve from the local notes. If the files still do not resolve, for example because the action had not finished when you pulled, the `post-commit` hook tries again before annotating, up to three times a minute apart. A commit that still finds no note marks the lines it inherits from the merge as `untracked`. `--local-notes` turns the fetch off, along with the push. To fetch by hand:
 
 ```bash
 git attributed fetch-notes

@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/amichne/attributed/internal/gitcmd"
+	"github.com/amichne/attributed/internal/model"
+	"github.com/amichne/attributed/internal/notes"
 )
 
 // pulledClone returns an author repository, a clone of it through a bare
@@ -105,6 +107,47 @@ func TestFetchNotesRetriesAMissingNoteAFewTimes(t *testing.T) {
 	}
 	if got := noteText(t, clone, pulled); got != "note for noted" {
 		t.Fatalf("pulled commit note = %q", got)
+	}
+}
+
+// A forge squash-merges a noted pull request without writing a note. The
+// first fetch brings the pull request's notes, after which the squash
+// commit resolves by content, so later commits stop fetching for it.
+func TestFetchNotesStopsOnceTheUpstreamResolvesByContent(t *testing.T) {
+	t.Parallel()
+	author, clone, repo := pulledClone(t)
+	git(t, author, "switch", "-q", "-c", "feature")
+	write(t, author, "file.txt", "base\nai\n")
+	feature := commit(t, author, "feature")
+	blob := strings.TrimSpace(git(t, author, "rev-parse", feature+":file.txt"))
+	data, err := notes.Encode(model.Note{Version: model.NoteVersion, Files: map[string]model.NoteFile{
+		"file.txt": {Blob: blob, Ranges: []model.Range{
+			{Start: 1, End: 1, Attribution: model.Attribution{Author: model.AuthorHuman}},
+			{Start: 2, End: 2, Attribution: model.Attribution{Author: model.AuthorAI, Agent: "claude", Model: "m", Session: "s"}},
+		}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	git(t, author, "notes", "--ref="+attributionNotesRef, "add", "-m", string(data), feature)
+	git(t, author, "push", "-q", "origin", "feature", attributionNotesRef)
+	git(t, author, "switch", "-q", "main")
+	git(t, author, "merge", "-q", "--squash", "feature")
+	squash := commit(t, author, "feature (#1)")
+	git(t, author, "push", "-q", "origin", "main")
+	git(t, clone, "pull", "-q", "--ff-only")
+
+	start := time.Now()
+	result, err := FetchNotes(repo, FetchNotesOptions{IfMissing: true, Now: start})
+	if err != nil || result.Skipped != "" || result.Merge.Added != 1 {
+		t.Fatalf("first FetchNotes() = %+v, %v", result, err)
+	}
+	if _, found, err := repo.ReadNote(squash); err != nil || found {
+		t.Fatalf("squash commit note = %t, %v; the test needs it missing", found, err)
+	}
+	result, err = FetchNotes(repo, FetchNotesOptions{IfMissing: true, Now: start.Add(2 * time.Minute)})
+	if err != nil || result.Skipped != "upstream resolves by content" {
+		t.Fatalf("FetchNotes() after the pull request notes arrived = %+v, %v", result, err)
 	}
 }
 

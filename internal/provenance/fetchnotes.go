@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/amichne/attributed/internal/gitcmd"
+	"github.com/amichne/attributed/internal/notes"
 )
 
 const (
@@ -116,12 +117,49 @@ func fetchNeeded(repo *gitcmd.Repo, upstream string, tracked bool, now time.Time
 	} else if now.Sub(attempt.Last) < fetchRetryAfter {
 		return "fetched recently", nil
 	}
+	// A forge commit that never gets a note is still resolved once the
+	// notes of what it merged are here. Failing to tell only fetches.
+	if resolved, err := resolvesByContent(repo, upstream); err == nil && resolved {
+		return "upstream resolves by content", nil
+	}
 	attempt.Attempts++
 	attempt.Last = now
 	if err := writeFetchAttempt(path, attempt); err != nil {
 		return "", err
 	}
 	return "", nil
+}
+
+// resolvesByContent reports whether every file commit changed against its
+// first parent has attribution from the local notes, as blame and the next
+// commit would find it.
+func resolvesByContent(repo *gitcmd.Repo, commit string) (bool, error) {
+	parents, err := repo.Parents(commit)
+	if err != nil {
+		return false, err
+	}
+	parent := ""
+	if len(parents) > 0 {
+		parent = parents[0]
+	}
+	changes, err := repo.Changes(commit, parent)
+	if err != nil {
+		return false, err
+	}
+	finder := notes.NewFinder(repo)
+	for _, change := range changes {
+		if change.Status == 'D' {
+			continue
+		}
+		blob, exists, err := repo.BlobID(commit, change.Path)
+		if err != nil || !exists {
+			return false, err
+		}
+		if _, found, _, err := finder.Find(commit, change.Path, blob); err != nil || !found {
+			return false, err
+		}
+	}
+	return true, nil
 }
 
 func writeFetchAttempt(path string, attempt fetchAttempt) error {

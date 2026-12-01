@@ -624,80 +624,286 @@ func TestFinderReportsUnreadableNote(t *testing.T) {
 // that never fetched the pull request branch, so only their notes remain.
 func squashHistory(t *testing.T) (repo *gitcmd.Repo, squash string, pr model.Note) {
 	t.Helper()
-	root := t.TempDir()
-	root, err := filepath.EvalSymlinks(root)
+	history := newNotedHistory(t)
+	human := model.Attribution{Author: model.AuthorHuman}
+	ai := model.Attribution{Author: model.AuthorAI, Agent: "claude", Model: "squash-model", Session: "s1"}
+
+	history.write("f", "base\n")
+	base := history.commit("base")
+	history.noteOn(base, map[string][]model.Range{"f": {{Start: 1, End: 1, Attribution: human}}})
+
+	history.git("switch", "-q", "-c", "feature")
+	history.write("f", "base\nai\n")
+	history.write("h", "ai\n")
+	feature := history.commit("feature")
+	pr = history.noteOn(feature, map[string][]model.Range{
+		"f": {{Start: 1, End: 1, Attribution: human}, {Start: 2, End: 2, Attribution: ai}},
+		"h": {{Start: 1, End: 1, Attribution: ai}},
+	})
+
+	history.git("switch", "-q", "main")
+	history.write("g", "main moved\n")
+	moved := history.commit("main moved")
+	history.noteOn(moved, map[string][]model.Range{"g": {{Start: 1, End: 1, Attribution: human}}})
+
+	squash = history.squashAway("feature", feature)
+	return history.repo, squash, pr
+}
+
+// notedHistory builds a repository commit by commit with hand-written
+// notes.
+type notedHistory struct {
+	t    *testing.T
+	root string
+	repo *gitcmd.Repo
+}
+
+func newNotedHistory(t *testing.T) notedHistory {
+	t.Helper()
+	root, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
 	notesGit(t, root, "init", "-b", "main")
 	notesGit(t, root, "config", "user.name", "Test User")
 	notesGit(t, root, "config", "user.email", "test@example.invalid")
-	repo, err = gitcmd.Discover(root)
+	repo, err := gitcmd.Discover(root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	write := func(name, content string) {
-		t.Helper()
-		if err := os.WriteFile(filepath.Join(root, name), []byte(content), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		notesGit(t, root, "add", name)
+	return notedHistory{t: t, root: root, repo: repo}
+}
+
+func (history notedHistory) git(args ...string) string {
+	history.t.Helper()
+	return strings.TrimSpace(notesGit(history.t, history.root, args...))
+}
+
+func (history notedHistory) write(name, content string) {
+	history.t.Helper()
+	if err := os.WriteFile(filepath.Join(history.root, name), []byte(content), 0o600); err != nil {
+		history.t.Fatal(err)
 	}
-	commit := func(message string) string {
-		t.Helper()
-		notesGit(t, root, "commit", "-q", "-m", message)
-		return strings.TrimSpace(notesGit(t, root, "rev-parse", "HEAD"))
-	}
-	noteOn := func(commit string, files map[string][]model.Range) model.Note {
-		t.Helper()
-		note := model.Note{Version: model.NoteVersion, Files: map[string]model.NoteFile{}}
-		for name, ranges := range files {
-			blob, _, err := repo.BlobID(commit, name)
-			if err != nil {
-				t.Fatal(err)
-			}
-			note.Files[name] = model.NoteFile{Blob: blob, Ranges: ranges}
+	history.git("add", name)
+}
+
+func (history notedHistory) commit(message string) string {
+	history.t.Helper()
+	history.git("commit", "-q", "-m", message)
+	return history.git("rev-parse", "HEAD")
+}
+
+func (history notedHistory) noteOn(commit string, files map[string][]model.Range) model.Note {
+	history.t.Helper()
+	note := model.Note{Version: model.NoteVersion, Files: map[string]model.NoteFile{}}
+	for name, ranges := range files {
+		blob, _, err := history.repo.BlobID(commit, name)
+		if err != nil {
+			history.t.Fatal(err)
 		}
-		data, err := Encode(note)
+		note.Files[name] = model.NoteFile{Blob: blob, Ranges: ranges}
+	}
+	data, err := Encode(note)
+	if err != nil {
+		history.t.Fatal(err)
+	}
+	if err := history.repo.WriteNote(commit, data); err != nil {
+		history.t.Fatal(err)
+	}
+	return note
+}
+
+// squashAway squash-merges branch into the current branch without a note,
+// like a forge, then deletes branch and its commits so only their notes
+// remain.
+func (history notedHistory) squashAway(branch, tip string) string {
+	history.t.Helper()
+	history.git("merge", "-q", "--squash", branch)
+	squash := history.commit(branch + " (#1)")
+	history.git("branch", "-q", "-D", branch)
+	history.git("reflog", "expire", "--expire=now", "--all")
+	history.git("gc", "-q", "--prune=now")
+	if _, err := history.repo.ResolveCommit(tip); err == nil {
+		history.t.Fatalf("pull request commit %s survived gc", tip)
+	}
+	return squash
+}
+
+// driftHistory is squashHistory where main also changed f while the pull
+// request was open, so the squash commit holds content no note recorded.
+func driftHistory(t *testing.T) (history notedHistory, squash string, mainAI, prAI model.Attribution) {
+	t.Helper()
+	history = newNotedHistory(t)
+	human := model.Attribution{Author: model.AuthorHuman}
+	mainAI = model.Attribution{Author: model.AuthorAI, Agent: "claude", Model: "main-model", Session: "main"}
+	prAI = model.Attribution{Author: model.AuthorAI, Agent: "codex", Model: "pr-model", Session: "pr"}
+
+	history.write("f", "top\nhuman base\n")
+	base := history.commit("base")
+	history.noteOn(base, map[string][]model.Range{"f": {{Start: 1, End: 2, Attribution: human}}})
+
+	history.git("switch", "-q", "-c", "feature")
+	history.write("f", "top\nhuman base\npr line\n")
+	feature := history.commit("feature")
+	history.noteOn(feature, map[string][]model.Range{
+		"f": {{Start: 1, End: 2, Attribution: human}, {Start: 3, End: 3, Attribution: prAI}},
+	})
+
+	history.git("switch", "-q", "main")
+	history.write("f", "main top\nhuman base\n")
+	moved := history.commit("main moved")
+	history.noteOn(moved, map[string][]model.Range{
+		"f": {{Start: 1, End: 1, Attribution: mainAI}, {Start: 2, End: 2, Attribution: human}},
+	})
+
+	squash = history.squashAway("feature", feature)
+	return history, squash, mainAI, prAI
+}
+
+func TestFinderReconstructsSquashCommitThatMainAlsoChanged(t *testing.T) {
+	t.Parallel()
+	history, squash, mainAI, prAI := driftHistory(t)
+	blob, _, err := history.repo.BlobID(squash, "f")
+	if err != nil {
+		t.Fatal(err)
+	}
+	note, found, warnings, err := NewFinder(history.repo).Find(squash, "f", blob)
+	if err != nil || !found || len(warnings) != 0 {
+		t.Fatalf("Find(f) = %t, %v, %v", found, warnings, err)
+	}
+	want := model.NoteFile{Blob: blob, Ranges: []model.Range{
+		{Start: 1, End: 1, Attribution: mainAI},
+		{Start: 2, End: 2, Attribution: model.Attribution{Author: model.AuthorHuman}},
+		{Start: 3, End: 3, Attribution: prAI},
+	}}
+	if !reflect.DeepEqual(note.Files["f"], want) {
+		t.Fatalf("Find(f) = %+v, want %+v", note.Files["f"], want)
+	}
+}
+
+func TestFinderReconstructionMustMatchARecordedBlob(t *testing.T) {
+	t.Parallel()
+	history, squash, _, _ := driftHistory(t)
+	// Without the pull request's note, the reconstructed pull request
+	// content matches nothing, so nothing resolves.
+	for commit := range must(history.repo.ListNotes()) {
+		data, _, err := history.repo.ReadNote(commit)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := repo.WriteNote(commit, data); err != nil {
-			t.Fatal(err)
+		if strings.Contains(string(data), "pr-model") {
+			history.git("notes", "--ref=attributed", "remove", commit)
 		}
-		return note
 	}
-	human := model.Attribution{Author: model.AuthorHuman}
-	ai := model.Attribution{Author: model.AuthorAI, Agent: "claude", Model: "squash-model", Session: "s1"}
-
-	write("f", "base\n")
-	base := commit("base")
-	noteOn(base, map[string][]model.Range{"f": {{Start: 1, End: 1, Attribution: human}}})
-
-	notesGit(t, root, "switch", "-q", "-c", "feature")
-	write("f", "base\nai\n")
-	write("h", "ai\n")
-	feature := commit("feature")
-	pr = noteOn(feature, map[string][]model.Range{
-		"f": {{Start: 1, End: 1, Attribution: human}, {Start: 2, End: 2, Attribution: ai}},
-		"h": {{Start: 1, End: 1, Attribution: ai}},
-	})
-
-	notesGit(t, root, "switch", "-q", "main")
-	write("g", "main moved\n")
-	moved := commit("main moved")
-	noteOn(moved, map[string][]model.Range{"g": {{Start: 1, End: 1, Attribution: human}}})
-
-	notesGit(t, root, "merge", "-q", "--squash", "feature")
-	squash = commit("feature (#1)")
-
-	notesGit(t, root, "branch", "-q", "-D", "feature")
-	notesGit(t, root, "reflog", "expire", "--expire=now", "--all")
-	notesGit(t, root, "gc", "-q", "--prune=now")
-	if _, err := repo.ResolveCommit(feature); err == nil {
-		t.Fatalf("pull request commit %s survived gc", feature)
+	blob, _, err := history.repo.BlobID(squash, "f")
+	if err != nil {
+		t.Fatal(err)
 	}
-	return repo, squash, pr
+	if _, found, warnings, err := NewFinder(history.repo).Find(squash, "f", blob); err != nil || found || len(warnings) != 1 {
+		t.Fatalf("Find(f) without the pull request note = %t, %v, %v", found, warnings, err)
+	}
+}
+
+func TestContentIndexIsReusedAcrossRuns(t *testing.T) {
+	t.Parallel()
+	repo, squash, _ := squashHistory(t)
+	f, _, err := repo.BlobID(squash, "f")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, found, _, err := NewFinder(repo).Find(squash, "f", f); err != nil || !found {
+		t.Fatalf("first Find(f) = %t, %v", found, err)
+	}
+	indexPath := filepath.Join(repo.CommonDir, "attributed", contentIndexName)
+	if _, err := os.Stat(indexPath); err != nil {
+		t.Fatalf("no content index after a lookup by content: %v", err)
+	}
+
+	// A note on a dangling commit is read only to index it. A later run
+	// with the saved index must not read it again, while a run that adds a
+	// note reads only that one.
+	stray := strings.TrimSpace(notesGit(t, repo.Root, "commit-tree", squash+"^{tree}", "-m", "stray"))
+	if err := repo.WriteNote(stray, mustEncode(t, map[string]string{"z": f})); err != nil {
+		t.Fatal(err)
+	}
+	indexing := NewFinder(repo)
+	if _, found, _, err := indexing.Find(squash, "f", f); err != nil || !found {
+		t.Fatalf("Find(f) after a new note = %t, %v", found, err)
+	}
+	if _, read := indexing.decoded[stray]; !read {
+		t.Fatal("the new note was not indexed")
+	}
+	reusing := NewFinder(repo)
+	if _, found, warnings, err := reusing.Find(squash, "f", f); err != nil || !found || len(warnings) != 0 {
+		t.Fatalf("Find(f) with a saved index = %t, %v, %v", found, warnings, err)
+	}
+	if _, read := reusing.decoded[stray]; read {
+		t.Fatal("a run with a saved index read an indexed note again")
+	}
+	if reusing.byContent[contentKey{path: "z", blob: f}] == nil {
+		t.Fatal("the saved index lost the new note's file")
+	}
+}
+
+func TestContentIndexCannotForgeAttribution(t *testing.T) {
+	t.Parallel()
+	repo, squash, pr := squashHistory(t)
+	noted, err := repo.ListNotes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := strings.TrimSpace(notesGit(t, repo.Root, "rev-list", "--max-parents=0", squash))
+	h := pr.Files["h"].Blob
+	// The saved index claims main's base note records f at h's blob, and
+	// keeps an entry for a note no longer listed.
+	gone := strings.Repeat("0", len(h))
+	forged := contentIndex{Version: contentIndexVersion, Notes: map[string][]indexedFile{
+		noted[base]: {{Path: "f", Blob: h}},
+		gone:        {{Path: "f", Blob: h}},
+	}}
+	data, err := json.Marshal(forged)
+	if err != nil {
+		t.Fatal(err)
+	}
+	indexPath := filepath.Join(repo.CommonDir, "attributed", contentIndexName)
+	if err := os.MkdirAll(filepath.Dir(indexPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(indexPath, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, found, _, err := NewFinder(repo).Find(squash, "f", h); err != nil || found {
+		t.Fatalf("Find(f) at a blob only the index claims = %t, %v", found, err)
+	}
+	saved, err := os.ReadFile(indexPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(saved), gone) {
+		t.Fatal("the saved index kept an entry for a note no longer listed")
+	}
+}
+
+func mustEncode(t *testing.T, files map[string]string) []byte {
+	t.Helper()
+	note := model.Note{Version: model.NoteVersion, Files: map[string]model.NoteFile{}}
+	for path, blob := range files {
+		note.Files[path] = model.NoteFile{Blob: blob, Ranges: []model.Range{{
+			Start: 1, End: 1, Attribution: model.Attribution{Author: model.AuthorHuman},
+		}}}
+	}
+	data, err := Encode(note)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+func must[T any](value T, err error) T {
+	if err != nil {
+		panic(err)
+	}
+	return value
 }
 
 func TestFinderResolvesSquashCommitByContent(t *testing.T) {

@@ -432,8 +432,18 @@ type Finder struct {
 	histories   map[string][]string
 	decoded     map[string]decodedNote
 	written     map[string]model.Note
-	byContent   map[contentKey][]string
 	cacheBudget int
+
+	// byContent and notedPaths index every listed note by the files it
+	// records, once, on the first lookup by content.
+	byContent  map[contentKey][]string
+	notedPaths map[string]int
+	// reconstructed keeps reconstructed attribution for this run, and
+	// reconstructing stops a reconstruction from starting another.
+	reconstructed  map[contentKey]model.Note
+	reconstructing bool
+	// canMerge records once whether Git can merge blobs by object ID.
+	canMerge *bool
 }
 
 // contentKey names one file state independently of the commit that holds
@@ -461,10 +471,11 @@ type decodedNote struct {
 // are not seen, so one Finder must not outlive the run that created it.
 func NewFinder(repo *gitcmd.Repo) *Finder {
 	return &Finder{
-		repo:        repo,
-		histories:   map[string][]string{},
-		decoded:     map[string]decodedNote{},
-		cacheBudget: maxDecodedNoteBytes,
+		repo:          repo,
+		histories:     map[string][]string{},
+		decoded:       map[string]decodedNote{},
+		cacheBudget:   maxDecodedNoteBytes,
+		reconstructed: map[contentKey]model.Note{},
 	}
 }
 
@@ -504,15 +515,26 @@ func (finder *Finder) Find(start, path, blob string) (model.Note, bool, []string
 		if file.Blob == blob {
 			return decoded.note, true, warnings, nil
 		}
-		note, found, contentWarnings, err := finder.findByContent(path, blob)
+		note, found, contentWarnings, err := finder.resolveByContent(start, path, blob)
 		warnings = append(warnings, contentWarnings...)
 		if err != nil || found {
 			return note, found, warnings, err
 		}
 		return model.Note{}, false, append(warnings, fmt.Sprintf("attribution blob mismatch for %s", path)), nil
 	}
-	note, found, contentWarnings, err := finder.findByContent(path, blob)
+	note, found, contentWarnings, err := finder.resolveByContent(start, path, blob)
 	return note, found, append(warnings, contentWarnings...), err
+}
+
+// resolveByContent looks a file up by its exact content first, then by
+// reconstructing a forge merge that main also changed.
+func (finder *Finder) resolveByContent(start, path, blob string) (model.Note, bool, []string, error) {
+	note, found, warnings, err := finder.findByContent(path, blob)
+	if err != nil || found {
+		return note, found, warnings, err
+	}
+	note, found, reconstructWarnings, err := finder.findByReconstruction(start, path, blob)
+	return note, found, append(warnings, reconstructWarnings...), err
 }
 
 // findByContent returns the note of any commit that recorded path at blob.
@@ -538,11 +560,22 @@ func (finder *Finder) findByContent(path, blob string) (model.Note, bool, []stri
 	for _, commit := range commits {
 		note, ok := finder.written[commit]
 		if !ok {
-			decoded, err := finder.note(commit, finder.noted[commit])
+			noteBlob, listed := finder.noted[commit]
+			if !listed {
+				continue
+			}
+			decoded, err := finder.note(commit, noteBlob)
 			if err != nil {
 				return model.Note{}, false, warnings, err
 			}
 			note = decoded.note
+			if decoded.err != nil {
+				continue
+			}
+		}
+		// The index is a cache on disk; only the note itself is evidence.
+		if file, ok := note.Files[path]; !ok || file.Blob != blob {
+			continue
 		}
 		if !found {
 			chosen, found = note, true
@@ -557,16 +590,15 @@ func (finder *Finder) findByContent(path, blob string) (model.Note, bool, []stri
 }
 
 // indexContent maps every listed note's files to the commits that carry
-// them. It reads each note once, on the first lookup by content, and returns
-// its warnings only from that first call. A note that cannot be read is left
-// out with one warning for all of them, so a broken note off the history
-// being walked does not stop the lookup. Notes that do not decode are left
-// out silently; a walk that reaches one reports it.
+// them, on the first lookup by content, and returns its warnings only from
+// that first call. The files of each note come from the content index on
+// disk when it has them, so only notes added since the last run are read.
 func (finder *Finder) indexContent() []string {
 	if finder.byContent != nil {
 		return nil
 	}
 	finder.byContent = map[contentKey][]string{}
+	finder.notedPaths = map[string]int{}
 	if finder.noted == nil {
 		noted, err := finder.repo.ListNotes()
 		if err != nil {
@@ -574,25 +606,15 @@ func (finder *Finder) indexContent() []string {
 		}
 		finder.noted = noted
 	}
-	unreadable := 0
+	files, warnings := finder.noteFiles()
 	for commit, noteBlob := range finder.noted {
-		decoded, err := finder.note(commit, noteBlob)
-		if err != nil {
-			unreadable++
-			continue
-		}
-		if decoded.err != nil {
-			continue
-		}
-		for path, file := range decoded.note.Files {
-			key := contentKey{path: path, blob: file.Blob}
+		for _, file := range files[noteBlob] {
+			key := contentKey{path: file.Path, blob: file.Blob}
 			finder.byContent[key] = append(finder.byContent[key], commit)
+			finder.notedPaths[file.Path]++
 		}
 	}
-	if unreadable > 0 {
-		return []string{fmt.Sprintf("skipped %d unreadable attribution notes in the lookup by content", unreadable)}
-	}
-	return nil
+	return warnings
 }
 
 // load returns the first-parent history of start and lists the noted
