@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.6.0](https://github.com/amichne/attributed/compare/v0.5.0...v0.6.0) (2026-12-01)
+
+
+### ⚠ BREAKING CHANGES
+
+* the amichne/attributed GitHub Action, the forge-merge command, and setup --workflow are removed. Delete .github/workflows/attribution.yml from repositories that used it; clones running v0.5.0 or later write those notes instead.
+
+### Features
+
+* drop the GitHub Action; GitHub merges need nothing on GitHub ([#47](https://github.com/amichne/attributed/issues/47)) ([2499dc0](https://github.com/amichne/attributed/commit/2499dc02649eb808376887fcd3f6cc4fd1d12dc5))
+
 ## [0.5.0](https://github.com/amichne/attributed/compare/v0.4.1...v0.5.0) (2026-12-01)
 
 
