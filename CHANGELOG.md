@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.5.0](https://github.com/amichne/attributed/compare/v0.4.1...v0.5.0) (2026-12-01)
+
+
+### Features
+
+* follow renames in forge merge resolution and speed up note lookups ([#45](https://github.com/amichne/attributed/issues/45)) ([a8c528c](https://github.com/amichne/attributed/commit/a8c528c79d62d25ffb23cfaff61435863a109fea))
+* reconstruct forge merges that main also changed ([#43](https://github.com/amichne/attributed/issues/43)) ([0aed728](https://github.com/amichne/attributed/commit/0aed72812a0201695f6419949dc305fddaeb5a31))
+* resolve forge commits by note content without the Action ([#41](https://github.com/amichne/attributed/issues/41)) ([b80fcbb](https://github.com/amichne/attributed/commit/b80fcbb3060d69261010a3da4780da2f3c593e9e))
+* write and push notes for forge commits from pull request notes ([#44](https://github.com/amichne/attributed/issues/44)) ([5951f0f](https://github.com/amichne/attributed/commit/5951f0fbc48e5f7eb6a0c1d76d42cb98b78804fb))
+
 ## [0.4.1](https://github.com/amichne/attributed/compare/v0.4.0...v0.4.1) (2026-11-30)
 
 
