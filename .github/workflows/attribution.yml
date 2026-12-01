@@ -22,4 +22,4 @@ jobs:
     if: github.event.pull_request.merged
     runs-on: ubuntu-latest
     steps:
-      - uses: amichne/attributed@v0.4.1
+      - uses: amichne/attributed@v0.5.0
