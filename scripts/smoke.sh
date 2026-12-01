@@ -442,65 +442,106 @@ for method in squash rebase merge; do
   forge_merge_case "$method"
 done
 
-# A forge squash-merges a pull request while main moves another file, and no
-# workflow writes a note for the squash commit. The pull request's notes went
-# out with its branch, which the forge then deletes. Clones resolve the
-# squash commit's lines from those notes by content.
-step "a forge squash resolves by content without the GitHub Action"
-NOACT="$WORK/forge-no-action"
-mkdir -p "$NOACT"
-git init -q --bare -b main "$NOACT/remote.git" || fail "no-action: bare remote"
-git clone -q --no-local --template= "$NOACT/remote.git" "$NOACT/dev" 2>/dev/null || fail "no-action: clone dev"
-git -C "$NOACT/dev" config user.name "Dev"
-git -C "$NOACT/dev" config user.email "dev@example.invalid"
-(cd "$NOACT/dev" && "$BIN" install-hooks --agent none --git >/dev/null) || fail "no-action: dev hooks"
-printf 'human base\n' >"$NOACT/dev/app.txt"
-git -C "$NOACT/dev" add app.txt
-git -C "$NOACT/dev" commit -qm base || fail "no-action: base commit"
-git -C "$NOACT/dev" push -q origin main || fail "no-action: push base"
-git -C "$NOACT/dev" switch -q -c feature
-for line in "ai one" "ai two"; do
-  printf '%s\n' "$line" >>"$NOACT/dev/app.txt"
-  (cd "$NOACT/dev" && printf '%s' '{"transcript_path":"","session_id":"noact","tool_name":"Edit","tool_input":{"file_path":"app.txt"},"model":"noact-model"}' |
-    "$BIN" checkpoint claude --type ai --hook-input stdin >/dev/null) || fail "no-action: checkpoint"
-  git -C "$NOACT/dev" commit -qam "$line" || fail "no-action: feature commit"
+# no_action_case has a forge merge a pull request by <method> (squash,
+# rebase, or merge) while main moves, and no workflow writes notes for the
+# commits the forge creates. The pull request's notes went out with its
+# branch, which the forge then deletes. With <main_change> other-file, the
+# forge's own commit moved another file, so the merged file matches the
+# pull request's notes exactly. With same-file, a teammate changed the
+# first line of the same file on main, so clones reconstruct the pull
+# request's content to resolve it.
+no_action_case() {
+  local method="$1" main_change="$2" dir="$WORK/no-action-$1-$2"
+  local label="no-action $method $main_change"
+  mkdir -p "$dir"
+  git init -q --bare -b main "$dir/remote.git" || fail "$label: bare remote"
+  git clone -q --no-local --template= "$dir/remote.git" "$dir/dev" 2>/dev/null || fail "$label: clone dev"
+  git -C "$dir/dev" config user.name "Dev"
+  git -C "$dir/dev" config user.email "dev@example.invalid"
+  (cd "$dir/dev" && "$BIN" install-hooks --agent none --git >/dev/null) || fail "$label: dev hooks"
+  printf 'human top\nhuman middle\nhuman base\n' >"$dir/dev/app.txt"
+  git -C "$dir/dev" add app.txt
+  git -C "$dir/dev" commit -qm base || fail "$label: base commit"
+  git -C "$dir/dev" push -q origin main || fail "$label: push base"
+  git -C "$dir/dev" switch -q -c feature
+  local line
+  for line in "ai one" "ai two"; do
+    printf '%s\n' "$line" >>"$dir/dev/app.txt"
+    (cd "$dir/dev" && printf '%s' '{"transcript_path":"","session_id":"noact","tool_name":"Edit","tool_input":{"file_path":"app.txt"},"model":"noact-model"}' |
+      "$BIN" checkpoint claude --type ai --hook-input stdin >/dev/null) || fail "$label: checkpoint"
+    git -C "$dir/dev" commit -qam "$line" || fail "$label: feature commit"
+  done
+  git -C "$dir/dev" push -q origin feature || fail "$label: push feature"
+  local feature
+  feature="$(git -C "$dir/dev" rev-parse feature)"
+  git -C "$dir/dev" switch -q main
+  if [[ "$main_change" == same-file ]]; then
+    printf 'human top, edited on main\nhuman middle\nhuman base\n' >"$dir/dev/app.txt"
+    git -C "$dir/dev" commit -qam "main edits app.txt" || fail "$label: main edit"
+    git -C "$dir/dev" push -q origin main || fail "$label: push main edit"
+  fi
+
+  git clone -q --no-local --template= "$dir/remote.git" "$dir/server" 2>/dev/null || fail "$label: clone server"
+  git -C "$dir/server" config user.name "Forge"
+  git -C "$dir/server" config user.email "forge@example.invalid"
+  if [[ "$main_change" == other-file ]]; then
+    printf 'main moved\n' >"$dir/server/other.txt"
+    git -C "$dir/server" add other.txt
+    git -C "$dir/server" commit -qm "main moved" || fail "$label: main moved"
+  fi
+  case "$method" in
+  squash)
+    git -C "$dir/server" merge -q --squash origin/feature >/dev/null || fail "$label: squash merge"
+    git -C "$dir/server" commit -qm "feature (#1)" || fail "$label: squash commit"
+    ;;
+  rebase)
+    git -C "$dir/server" switch -q -c rebased origin/feature
+    git -C "$dir/server" rebase -q --force-rebase main || fail "$label: forge rebase"
+    git -C "$dir/server" switch -q main
+    git -C "$dir/server" merge -q --ff-only rebased || fail "$label: rebase fast-forward"
+    ;;
+  merge)
+    git -C "$dir/server" merge -q --no-ff -m "Merge pull request #1" origin/feature || fail "$label: merge commit"
+    ;;
+  esac
+  git -C "$dir/server" push -q origin main || fail "$label: forge push"
+  git -C "$dir/server" push -q origin :feature || fail "$label: delete feature"
+  local merged
+  merged="$(git -C "$dir/server" rev-parse HEAD)"
+  if git --git-dir="$dir/remote.git" notes --ref=attributed show "$merged" >/dev/null 2>&1; then
+    fail "$label: the forge's commit has a note, so this case tests nothing"
+  fi
+
+  git clone -q --no-local --template= "$dir/remote.git" "$dir/reader" 2>/dev/null || fail "$label: clone reader"
+  # A merge commit keeps the pull request's commits as its second parent.
+  if [[ "$method" != merge ]] && git -C "$dir/reader" rev-parse -q --verify "$feature^{commit}" >/dev/null; then
+    fail "$label: the reader has the pull request's commits"
+  fi
+  (cd "$dir/reader" && "$BIN" fetch-notes >/dev/null) || fail "$label: reader fetch-notes"
+  local blame
+  blame="$(cd "$dir/reader" && "$BIN" blame app.txt)" || fail "$label: reader blame"
+  require "$label: squashed ai lines resolved" "$blame" "ai:claude/noact-model"
+  if grep -q untracked <<<"$blame"; then
+    fail "$label: reader blame marked squashed lines untracked: $blame"
+  fi
+
+  local out
+  out="$(git -C "$dir/dev" pull -q --ff-only 2>&1)" || fail "$label: dev pull: $out"
+  printf 'human three\n' >>"$dir/dev/app.txt"
+  git -C "$dir/dev" commit -qam "human three" || fail "$label: commit after pull"
+  blame="$(cd "$dir/dev" && "$BIN" blame app.txt)" || fail "$label: blame after pull"
+  require "$label: inherited ai lines after pull" "$blame" "ai:claude/noact-model"
+  if grep -q untracked <<<"$blame"; then
+    fail "$label: commit after pull marked inherited lines untracked: $blame"
+  fi
+}
+
+for method in squash rebase merge; do
+  for main_change in other-file same-file; do
+    step "a forge's $method resolves without the GitHub Action when main moved $main_change"
+    no_action_case "$method" "$main_change"
+  done
 done
-git -C "$NOACT/dev" push -q origin feature || fail "no-action: push feature"
-git clone -q --no-local --template= "$NOACT/remote.git" "$NOACT/server" 2>/dev/null || fail "no-action: clone server"
-git -C "$NOACT/server" config user.name "Forge"
-git -C "$NOACT/server" config user.email "forge@example.invalid"
-printf 'main moved\n' >"$NOACT/server/other.txt"
-git -C "$NOACT/server" add other.txt
-git -C "$NOACT/server" commit -qm "main moved" || fail "no-action: main moved"
-git -C "$NOACT/server" merge -q --squash origin/feature >/dev/null || fail "no-action: squash merge"
-git -C "$NOACT/server" commit -qm "feature (#1)" || fail "no-action: squash commit"
-git -C "$NOACT/server" push -q origin main || fail "no-action: forge push"
-git -C "$NOACT/server" push -q origin :feature || fail "no-action: delete feature"
-NOACT_SQUASH="$(git -C "$NOACT/server" rev-parse HEAD)"
-if git --git-dir="$NOACT/remote.git" notes --ref=attributed show "$NOACT_SQUASH" >/dev/null 2>&1; then
-  fail "no-action: the squash commit has a note, so this case tests nothing"
-fi
-
-git clone -q --no-local --template= "$NOACT/remote.git" "$NOACT/reader" 2>/dev/null || fail "no-action: clone reader"
-if git -C "$NOACT/reader" rev-parse -q --verify "$(git -C "$NOACT/dev" rev-parse feature)^{commit}" >/dev/null; then
-  fail "no-action: the reader has the pull request's commits"
-fi
-(cd "$NOACT/reader" && "$BIN" fetch-notes >/dev/null) || fail "no-action: reader fetch-notes"
-NOACT_BLAME="$(cd "$NOACT/reader" && "$BIN" blame app.txt)" || fail "no-action: reader blame"
-require "no-action: squash lines resolved by content" "$NOACT_BLAME" "ai:claude/noact-model"
-if grep -q untracked <<<"$NOACT_BLAME"; then
-  fail "no-action: reader blame marked squashed lines untracked: $NOACT_BLAME"
-fi
-
-git -C "$NOACT/dev" switch -q main || fail "no-action: switch dev to main"
-NOACT_OUT="$(git -C "$NOACT/dev" pull -q --ff-only 2>&1)" || fail "no-action: dev pull: $NOACT_OUT"
-printf 'human three\n' >>"$NOACT/dev/app.txt"
-git -C "$NOACT/dev" commit -qam "human three" || fail "no-action: commit after pull"
-NOACT_BLAME="$(cd "$NOACT/dev" && "$BIN" blame app.txt)" || fail "no-action: blame after pull"
-require "no-action: inherited ai lines after pull" "$NOACT_BLAME" "ai:claude/noact-model"
-if grep -q untracked <<<"$NOACT_BLAME"; then
-  fail "no-action: commit after pull marked inherited lines untracked: $NOACT_BLAME"
-fi
 
 step "uninstall removes managed hooks only"
 "$BIN" uninstall --git >/dev/null || fail "uninstall"
