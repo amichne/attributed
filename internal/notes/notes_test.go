@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -612,6 +613,176 @@ func TestFinderReportsUnreadableNote(t *testing.T) {
 	}
 	if _, _, _, err := NewFinder(repo).Find(head, "a", blobs["a"]); err == nil {
 		t.Fatal("Find accepted a note blob it could not read")
+	}
+}
+
+// squashHistory builds what a clone sees after a forge squash-merged a pull
+// request and nothing wrote a note for the squash commit. main has a noted
+// base commit that adds f and a noted commit that adds g while the pull
+// request was open. The pull request's noted commit changed f and added h.
+// The pull request's commits are then deleted from the clone, as in a clone
+// that never fetched the pull request branch, so only their notes remain.
+func squashHistory(t *testing.T) (repo *gitcmd.Repo, squash string, pr model.Note) {
+	t.Helper()
+	root := t.TempDir()
+	root, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	notesGit(t, root, "init", "-b", "main")
+	notesGit(t, root, "config", "user.name", "Test User")
+	notesGit(t, root, "config", "user.email", "test@example.invalid")
+	repo, err = gitcmd.Discover(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write := func(name, content string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(root, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		notesGit(t, root, "add", name)
+	}
+	commit := func(message string) string {
+		t.Helper()
+		notesGit(t, root, "commit", "-q", "-m", message)
+		return strings.TrimSpace(notesGit(t, root, "rev-parse", "HEAD"))
+	}
+	noteOn := func(commit string, files map[string][]model.Range) model.Note {
+		t.Helper()
+		note := model.Note{Version: model.NoteVersion, Files: map[string]model.NoteFile{}}
+		for name, ranges := range files {
+			blob, _, err := repo.BlobID(commit, name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			note.Files[name] = model.NoteFile{Blob: blob, Ranges: ranges}
+		}
+		data, err := Encode(note)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := repo.WriteNote(commit, data); err != nil {
+			t.Fatal(err)
+		}
+		return note
+	}
+	human := model.Attribution{Author: model.AuthorHuman}
+	ai := model.Attribution{Author: model.AuthorAI, Agent: "claude", Model: "squash-model", Session: "s1"}
+
+	write("f", "base\n")
+	base := commit("base")
+	noteOn(base, map[string][]model.Range{"f": {{Start: 1, End: 1, Attribution: human}}})
+
+	notesGit(t, root, "switch", "-q", "-c", "feature")
+	write("f", "base\nai\n")
+	write("h", "ai\n")
+	feature := commit("feature")
+	pr = noteOn(feature, map[string][]model.Range{
+		"f": {{Start: 1, End: 1, Attribution: human}, {Start: 2, End: 2, Attribution: ai}},
+		"h": {{Start: 1, End: 1, Attribution: ai}},
+	})
+
+	notesGit(t, root, "switch", "-q", "main")
+	write("g", "main moved\n")
+	moved := commit("main moved")
+	noteOn(moved, map[string][]model.Range{"g": {{Start: 1, End: 1, Attribution: human}}})
+
+	notesGit(t, root, "merge", "-q", "--squash", "feature")
+	squash = commit("feature (#1)")
+
+	notesGit(t, root, "branch", "-q", "-D", "feature")
+	notesGit(t, root, "reflog", "expire", "--expire=now", "--all")
+	notesGit(t, root, "gc", "-q", "--prune=now")
+	if _, err := repo.ResolveCommit(feature); err == nil {
+		t.Fatalf("pull request commit %s survived gc", feature)
+	}
+	return repo, squash, pr
+}
+
+func TestFinderResolvesSquashCommitByContent(t *testing.T) {
+	t.Parallel()
+	repo, squash, pr := squashHistory(t)
+	finder := NewFinder(repo)
+	for _, path := range []string{"f", "h"} {
+		blob, _, err := repo.BlobID(squash, path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		note, found, warnings, err := finder.Find(squash, path, blob)
+		if err != nil || !found || len(warnings) != 0 {
+			t.Fatalf("Find(%s) = %t, %v, %v", path, found, warnings, err)
+		}
+		if !reflect.DeepEqual(note.Files[path], pr.Files[path]) {
+			t.Fatalf("Find(%s) = %+v, want the pull request's %+v", path, note.Files[path], pr.Files[path])
+		}
+	}
+	// g never changed on the pull request, so main's own note still holds.
+	blob, _, err := repo.BlobID(squash, "g")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if note, found, _, err := finder.Find(squash, "g", blob); err != nil || !found || note.Files["g"].Ranges[0].Author != model.AuthorHuman {
+		t.Fatalf("Find(g) = %+v, %t, %v", note, found, err)
+	}
+}
+
+func TestFinderContentMatchNeedsTheSamePathAndBlob(t *testing.T) {
+	t.Parallel()
+	repo, squash, _ := squashHistory(t)
+	h, _, err := repo.BlobID(squash, "h")
+	if err != nil {
+		t.Fatal(err)
+	}
+	finder := NewFinder(repo)
+	// The pull request noted h's blob under h only.
+	if _, found, _, err := finder.Find(squash, "elsewhere", h); err != nil || found {
+		t.Fatalf("Find(elsewhere) = %t, %v", found, err)
+	}
+	// f exists on main with an earlier note, and no note has this blob for f.
+	if _, found, warnings, err := finder.Find(squash, "f", h); err != nil || found || len(warnings) != 1 {
+		t.Fatalf("Find(f, other blob) = %t, %v, %v", found, warnings, err)
+	}
+}
+
+func TestFinderRefusesDisagreeingContentMatches(t *testing.T) {
+	t.Parallel()
+	repo, squash, pr := squashHistory(t)
+	h := pr.Files["h"]
+	// A second note claims the same content with a different author, as a
+	// hand-written or forged note could.
+	other := model.Note{Version: model.NoteVersion, Files: map[string]model.NoteFile{
+		"h": {Blob: h.Blob, Ranges: []model.Range{{Start: 1, End: 1, Attribution: model.Attribution{Author: model.AuthorHuman}}}},
+	}}
+	data, err := Encode(other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The note goes on a commit no branch reaches, like another pull
+	// request's commit that was squashed away.
+	stray := strings.TrimSpace(notesGit(t, repo.Root, "commit-tree", squash+"^{tree}", "-m", "stray"))
+	if err := repo.WriteNote(stray, data); err != nil {
+		t.Fatal(err)
+	}
+	if _, found, warnings, err := NewFinder(repo).Find(squash, "h", h.Blob); err != nil || found || len(warnings) != 1 {
+		t.Fatalf("Find(h) with disagreeing notes = %t, %v, %v", found, warnings, err)
+	}
+	// A second note that agrees, as a local rebase's reprojected note does,
+	// still resolves.
+	agreeing := model.Note{Version: model.NoteVersion, Files: map[string]model.NoteFile{"h": h}}
+	if data, err = Encode(agreeing); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.WriteNoteRef("refs/notes/attributed", stray, data); err == nil {
+		t.Fatal("WriteNoteRef replaced a different note")
+	}
+	twin := strings.TrimSpace(notesGit(t, repo.Root, "commit-tree", squash+"^{tree}", "-m", "twin"))
+	if err := repo.WriteNote(twin, data); err != nil {
+		t.Fatal(err)
+	}
+	notesGit(t, repo.Root, "notes", "--ref=attributed", "remove", stray)
+	if _, found, warnings, err := NewFinder(repo).Find(squash, "h", h.Blob); err != nil || !found || len(warnings) != 0 {
+		t.Fatalf("Find(h) with agreeing notes = %t, %v, %v", found, warnings, err)
 	}
 }
 
