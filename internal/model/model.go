@@ -178,8 +178,6 @@ func NoteSessionKey(agent, session string) string {
 	return agent + NoteSessionSeparator + session
 }
 
-var objectIDPattern = regexp.MustCompile(`^[0-9a-fA-F]{4,128}$`)
-
 const maxAttributionValueBytes = 1024
 
 // MaxIdentityBytes bounds one stored human identity token.
@@ -282,9 +280,21 @@ func ValidateCheckpointLaneID(value string) error {
 	return nil
 }
 
-// ValidObjectID reports whether value can be a Git object ID.
+// ValidObjectID reports whether value can be a Git object ID: 4 to 128
+// hexadecimal digits. It runs for every indexed note file, so it avoids a
+// regular expression.
 func ValidObjectID(value string) bool {
-	return objectIDPattern.MatchString(value)
+	if len(value) < 4 || len(value) > 128 {
+		return false
+	}
+	for index := 0; index < len(value); index++ {
+		switch character := value[index]; {
+		case '0' <= character && character <= '9', 'a' <= character && character <= 'f', 'A' <= character && character <= 'F':
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // ValidateAttribution validates one attribution value.

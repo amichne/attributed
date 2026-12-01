@@ -17,9 +17,22 @@ const (
 // IDs.
 const mergeFileMinor = 43
 
-// PathChanges returns up to limit commits on the first-parent history of
-// start that changed path against their first parent, newest first.
-func (repo *Repo) PathChanges(start, path string, limit int) ([]string, error) {
+// PathVersion is a commit that changed a file against its first parent and
+// the file's path in that commit.
+type PathVersion struct {
+	Commit string
+	Path   string
+	// Added is true when the commit created the file, so no older
+	// version exists.
+	Added bool
+}
+
+// PathHistory returns up to limit commits on the first-parent history of
+// start that changed path against their first parent, newest first. It
+// follows renames, so each entry carries the path the file had in that
+// commit, and ends at the commit that created the file, by adding or by
+// copying it.
+func (repo *Repo) PathHistory(start, path string, limit int) ([]PathVersion, error) {
 	if !model.ValidObjectID(start) {
 		return nil, errors.New("invalid start commit object ID")
 	}
@@ -31,18 +44,61 @@ func (repo *Repo) PathChanges(start, path string, limit int) ([]string, error) {
 		return nil, nil
 	}
 	out, err := repo.run(pathChangesOp, nil,
-		"rev-list", "--first-parent", "--max-count="+strconv.Itoa(limit), start, "--", ":(literal)"+path)
+		"-c", "log.showSignature=false", "-c", "core.quotePath=false",
+		"log", "--first-parent", "--follow", "-M", "-z", "--no-color", "--no-ext-diff",
+		"--format=%H", "--name-status", "--max-count="+strconv.Itoa(limit),
+		start, "--", ":(literal)"+path)
 	if err != nil {
 		return nil, err
 	}
-	var commits []string
-	for _, line := range strings.Fields(string(out)) {
-		if !model.ValidObjectID(line) {
-			return nil, errors.New("git returned invalid history object ID")
+	return parsePathHistory(string(out))
+}
+
+// parsePathHistory reads log -z --format=%H --name-status output: a commit
+// ID, then a status that starts with a newline, then one path, or two for
+// a rename or copy, all NUL-terminated.
+func parsePathHistory(out string) ([]PathVersion, error) {
+	fields := strings.Split(out, "\x00")
+	var versions []PathVersion
+	for index := 0; index < len(fields); index++ {
+		field := fields[index]
+		switch {
+		case field == "" || field == "\n":
+			continue
+		case strings.HasPrefix(field, "\n"):
+			status := field[1:]
+			if len(versions) == 0 || versions[len(versions)-1].Path != "" || status == "" {
+				return nil, errors.New("git returned an invalid path history")
+			}
+			count := 1
+			if status[0] == 'R' || status[0] == 'C' {
+				count = 2
+			}
+			if index+count >= len(fields) {
+				return nil, errors.New("git returned a truncated path history")
+			}
+			index += count
+			last := &versions[len(versions)-1]
+			last.Path = fields[index]
+			// --follow also follows copies. A copy starts a new file, whose
+			// source's history is not its own.
+			if status[0] == 'A' || status[0] == 'C' {
+				last.Added = true
+				return versions, nil
+			}
+		case model.ValidObjectID(field):
+			if len(versions) > 0 && versions[len(versions)-1].Path == "" {
+				return nil, errors.New("git returned a path history entry without a path")
+			}
+			versions = append(versions, PathVersion{Commit: field})
+		default:
+			return nil, errors.New("git returned an invalid path history")
 		}
-		commits = append(commits, line)
 	}
-	return commits, nil
+	if len(versions) > 0 && versions[len(versions)-1].Path == "" {
+		return nil, errors.New("git returned a path history entry without a path")
+	}
+	return versions, nil
 }
 
 // CanMergeBlobs reports whether this Git's merge-file takes object IDs.

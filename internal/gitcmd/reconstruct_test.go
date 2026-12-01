@@ -1,39 +1,120 @@
 package gitcmd
 
 import (
+	"errors"
+	"reflect"
 	"strings"
 	"testing"
 )
 
-func TestPathChangesListsFirstParentChangesNewestFirst(t *testing.T) {
+func TestPathHistoryFollowsRenamesNewestFirst(t *testing.T) {
 	t.Parallel()
 	root := initRepository(t)
 	repo, err := Discover(root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	writeFile(t, root, "f[1].txt", "one\n")
+	lines := "one\ntwo\nthree\nfour\nfive\n"
+	writeFile(t, root, "f[1].txt", lines)
 	first := commitAll(t, root, "first")
 	writeFile(t, root, "other.txt", "x\n")
 	commitAll(t, root, "other")
-	writeFile(t, root, "f[1].txt", "two\n")
+	writeFile(t, root, "f[1].txt", lines+"six\n")
 	second := commitAll(t, root, "second")
+	runGit(t, root, "mv", "f[1].txt", "ré named.txt")
+	writeFile(t, root, "ré named.txt", lines+"six\nseven\n")
+	third := commitAll(t, root, "rename")
 
-	got, err := repo.PathChanges(second, "f[1].txt", 5)
-	if err != nil || strings.Join(got, ",") != second+","+first {
-		t.Fatalf("PathChanges() = %v, %v, want [%s %s]", got, err, second, first)
+	got, err := repo.PathHistory(third, "ré named.txt", 5)
+	want := []PathVersion{
+		{Commit: third, Path: "ré named.txt"},
+		{Commit: second, Path: "f[1].txt"},
+		{Commit: first, Path: "f[1].txt", Added: true},
 	}
-	if got, err := repo.PathChanges(second, "f[1].txt", 1); err != nil || len(got) != 1 || got[0] != second {
-		t.Fatalf("PathChanges(limit 1) = %v, %v", got, err)
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("PathHistory() = %+v, %v, want %+v", got, err, want)
 	}
-	if got, err := repo.PathChanges(second, "f[1].txt", 0); err != nil || got != nil {
-		t.Fatalf("PathChanges(limit 0) = %v, %v", got, err)
+	// A copy starts a new file.
+	writeFile(t, root, "copy.txt", lines+"six\nseven\n")
+	copied := commitAll(t, root, "copy")
+	got, err = repo.PathHistory(copied, "copy.txt", 5)
+	if err != nil || !reflect.DeepEqual(got, []PathVersion{{Commit: copied, Path: "copy.txt", Added: true}}) {
+		t.Fatalf("PathHistory(copy) = %+v, %v", got, err)
 	}
-	if _, err := repo.PathChanges("HEAD", "f[1].txt", 1); err == nil {
-		t.Fatal("PathChanges accepted a revision that is not an object ID")
+	if got, err := repo.PathHistory(third, "ré named.txt", 1); err != nil || !reflect.DeepEqual(got, want[:1]) {
+		t.Fatalf("PathHistory(limit 1) = %+v, %v", got, err)
 	}
-	if _, err := repo.PathChanges(second, "../outside", 1); err == nil {
-		t.Fatal("PathChanges accepted a path outside the repository")
+	if got, err := repo.PathHistory(third, "ré named.txt", 0); err != nil || got != nil {
+		t.Fatalf("PathHistory(limit 0) = %v, %v", got, err)
+	}
+	if _, err := repo.PathHistory("HEAD", "f[1].txt", 1); err == nil {
+		t.Fatal("PathHistory accepted a revision that is not an object ID")
+	}
+	if _, err := repo.PathHistory(third, "../outside", 1); err == nil {
+		t.Fatal("PathHistory accepted a path outside the repository")
+	}
+}
+
+func TestStreamNoteBlobsReadsInOrderAndReportsUnreadableNotes(t *testing.T) {
+	t.Parallel()
+	root := initRepository(t)
+	repo, err := Discover(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, root, "f.txt", "x\n")
+	commit := commitAll(t, root, "first")
+	first, err := repo.HashBytes([]byte("first note\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := repo.HashBytes([]byte("second note\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	missing := strings.Repeat("1", len(first))
+	var got []string
+	err = repo.StreamNoteBlobs([]string{second, missing, commit, first}, func(oid string, data []byte, err error) error {
+		switch {
+		case errors.Is(err, ErrNoteUnavailable):
+			got = append(got, "unavailable")
+		case err != nil:
+			return err
+		default:
+			got = append(got, string(data))
+		}
+		return nil
+	})
+	want := []string{"second note\n", "unavailable", "unavailable", "first note\n"}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("StreamNoteBlobs() = %q, %v, want %q", got, err, want)
+	}
+	stop := errors.New("stop")
+	calls := 0
+	err = repo.StreamNoteBlobs([]string{first, second}, func(string, []byte, error) error {
+		calls++
+		return stop
+	})
+	if !errors.Is(err, stop) || calls != 1 {
+		t.Fatalf("StreamNoteBlobs(stopping) = %v after %d visits", err, calls)
+	}
+	if err := repo.StreamNoteBlobs([]string{"HEAD"}, nil); err == nil {
+		t.Fatal("StreamNoteBlobs accepted a revision that is not an object ID")
+	}
+}
+
+func TestParsePathHistoryRejectsMalformedOutput(t *testing.T) {
+	t.Parallel()
+	commit := strings.Repeat("a", 40)
+	for _, out := range []string{
+		"\nM\x00f.txt\x00",
+		commit + "\x00",
+		commit + "\x00\nR100\x00old.txt\x00",
+		"not-a-commit\x00",
+	} {
+		if got, err := parsePathHistory(out); err == nil {
+			t.Errorf("parsePathHistory(%q) = %+v, want an error", out, got)
+		}
 	}
 }
 

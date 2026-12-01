@@ -164,6 +164,7 @@ func reprojectNotes(
 	mapping rewrite.Mapping,
 	completed, blocked map[string]bool,
 ) (RewriteResult, error) {
+	defer repo.StartBatch()()
 	var err error
 	result := RewriteResult{Mapped: len(mapping.Pairs)}
 	sources := make(map[string]map[string][]engine.Snapshot)
