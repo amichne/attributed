@@ -15,9 +15,11 @@ const (
 	maxReconstructMerges = 32
 )
 
-// fileVersion is the content of a file after one commit that changed it.
+// fileVersion is the content of a file after one commit that changed it,
+// at the path the file had there.
 type fileVersion struct {
 	commit string
+	path   string
 	blob   string
 }
 
@@ -90,7 +92,7 @@ func (finder *Finder) findByReconstruction(start, path, blob string) (model.Note
 			if sourceBlob == blob {
 				continue
 			}
-			source, found, sourceWarnings, err := finder.findByContent(path, sourceBlob)
+			source, found, sourceWarnings, err := finder.findContent(start, path, sourceBlob)
 			warnings = append(warnings, sourceWarnings...)
 			if err != nil {
 				return model.Note{}, false, warnings, err
@@ -98,7 +100,7 @@ func (finder *Finder) findByReconstruction(start, path, blob string) (model.Note
 			if !found {
 				continue
 			}
-			note, err := finder.combine(onto.commit, path, onto.blob, blob, source, content)
+			note, err := finder.combine(onto, path, blob, source, content)
 			if err != nil {
 				return model.Note{}, false, append(warnings, fmt.Sprintf("skipped reconstructing %s: %v", path, err)), nil
 			}
@@ -111,26 +113,32 @@ func (finder *Finder) findByReconstruction(start, path, blob string) (model.Note
 
 // earlierVersions returns the versions of path before the commit that
 // produced blob on the first-parent history of start, newest first. It
-// stops where path did not exist, because a pull request cannot have
-// started from an earlier life of the file.
+// follows renames, so a pull request or main that renamed the file still
+// finds the versions under the old name. It stops where the file was
+// created, because a pull request cannot have started from an earlier life
+// of it.
 func (finder *Finder) earlierVersions(start, path, blob string) ([]fileVersion, error) {
-	changes, err := finder.repo.PathChanges(start, path, maxReconstructVersions+1)
-	if err != nil || len(changes) < 3 {
+	history, err := finder.repo.PathHistory(start, path, maxReconstructVersions+1)
+	if err != nil || len(history) < 3 || history[0].Added {
 		return nil, err
 	}
-	if produced, exists, err := finder.repo.BlobID(changes[0], path); err != nil || !exists || produced != blob {
+	if produced, exists, err := finder.repo.BlobID(history[0].Commit, history[0].Path); err != nil ||
+		!exists || produced != blob {
 		return nil, err
 	}
 	var versions []fileVersion
-	for _, commit := range changes[1:] {
-		version, exists, err := finder.repo.BlobID(commit, path)
+	for _, entry := range history[1:] {
+		version, exists, err := finder.repo.BlobID(entry.Commit, entry.Path)
 		if err != nil {
 			return nil, err
 		}
 		if !exists {
 			break
 		}
-		versions = append(versions, fileVersion{commit: commit, blob: version})
+		versions = append(versions, fileVersion{commit: entry.Commit, path: entry.Path, blob: version})
+		if entry.Added {
+			break
+		}
 	}
 	return versions, nil
 }
@@ -139,7 +147,8 @@ func (finder *Finder) earlierVersions(start, path, blob string) ([]fileVersion, 
 // was merged onto, and then the pull request's, onto blob, so the pull
 // request's note wins for lines both hold.
 func (finder *Finder) combine(
-	parentCommit, path, parentBlob, blob string,
+	onto fileVersion,
+	path, blob string,
 	source model.Note,
 	sourceContent []byte,
 ) (model.Note, error) {
@@ -149,16 +158,16 @@ func (finder *Finder) combine(
 	}
 	sessions := map[string]model.NoteSession{}
 	var layers []engine.Snapshot
-	parent, found, _, err := finder.Find(parentCommit, path, parentBlob)
+	parent, found, _, err := finder.Find(onto.commit, onto.path, onto.blob)
 	if err != nil {
 		return model.Note{}, err
 	}
 	if found {
-		parentContent, err := finder.repo.ReadBlob(parentBlob)
+		parentContent, err := finder.repo.ReadBlob(onto.blob)
 		if err != nil {
 			return model.Note{}, err
 		}
-		layer, err := engine.NewSnapshot(parentContent, parent.Files[path].Ranges)
+		layer, err := engine.NewSnapshot(parentContent, parent.Files[onto.path].Ranges)
 		if err != nil {
 			return model.Note{}, err
 		}

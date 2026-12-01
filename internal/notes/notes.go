@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -434,10 +435,19 @@ type Finder struct {
 	written     map[string]model.Note
 	cacheBudget int
 
-	// byContent and notedPaths index every listed note by the files it
-	// records, once, on the first lookup by content.
+	// byContent, byBlob, and notedPaths index every listed note by the
+	// files it records, once, on the first lookup by content.
 	byContent  map[contentKey][]string
+	byBlob     map[string][]string
 	notedPaths map[string]int
+	// renames keeps the earlier names of each path by start commit.
+	renames map[contentKey][]string
+	// walkIndex lists the files of indexed notes, so a history walk reads
+	// only the notes that may record the path it looks for.
+	walkIndex map[string][]indexedFile
+	walkReads int
+	// indexReads counts the notes read to extend the content index.
+	indexReads int
 	// reconstructed keeps reconstructed attribution for this run, and
 	// reconstructing stops a reconstruction from starting another.
 	reconstructed  map[contentKey]model.Note
@@ -452,6 +462,9 @@ type contentKey struct {
 	path string
 	blob string
 }
+
+// maxRenameHistory bounds the commits read to find a file's earlier names.
+const maxRenameHistory = 256
 
 // Remember makes a note that the caller wrote after this Finder listed the
 // noted commits visible to later lookups.
@@ -496,7 +509,7 @@ func (finder *Finder) Find(start, path, blob string) (model.Note, bool, []string
 			decoded.note = note
 		} else {
 			noteBlob, ok := finder.noted[commit]
-			if !ok {
+			if !ok || finder.indexedWithout(noteBlob, path) {
 				continue
 			}
 			decoded, err = finder.note(commit, noteBlob)
@@ -529,12 +542,23 @@ func (finder *Finder) Find(start, path, blob string) (model.Note, bool, []string
 // resolveByContent looks a file up by its exact content first, then by
 // reconstructing a forge merge that main also changed.
 func (finder *Finder) resolveByContent(start, path, blob string) (model.Note, bool, []string, error) {
-	note, found, warnings, err := finder.findByContent(path, blob)
+	note, found, warnings, err := finder.findContent(start, path, blob)
 	if err != nil || found {
 		return note, found, warnings, err
 	}
 	note, found, reconstructWarnings, err := finder.findByReconstruction(start, path, blob)
 	return note, found, append(warnings, reconstructWarnings...), err
+}
+
+// findContent looks a file up by its exact content at path, then under the
+// names it had earlier.
+func (finder *Finder) findContent(start, path, blob string) (model.Note, bool, []string, error) {
+	note, found, warnings, err := finder.findByContent(path, blob)
+	if err != nil || found {
+		return note, found, warnings, err
+	}
+	note, found, renameWarnings, err := finder.findRenamed(start, path, blob)
+	return note, found, append(warnings, renameWarnings...), err
 }
 
 // findByContent returns the note of any commit that recorded path at blob.
@@ -546,17 +570,127 @@ func (finder *Finder) findByContent(path, blob string) (model.Note, bool, []stri
 		return model.Note{}, false, nil, nil
 	}
 	warnings := finder.indexContent()
-	key := contentKey{path: path, blob: blob}
-	commits := append([]string(nil), finder.byContent[key]...)
-	for commit, note := range finder.written {
+	atPath := func(note model.Note) []model.NoteFile {
 		if file, ok := note.Files[path]; ok && file.Blob == blob {
+			return []model.NoteFile{file}
+		}
+		return nil
+	}
+	commits := finder.candidates(finder.byContent[contentKey{path: path, blob: blob}], atPath)
+	note, _, found, disagree, err := finder.agreedNote(commits, atPath)
+	if err != nil {
+		return model.Note{}, false, warnings, err
+	}
+	if disagree {
+		return model.Note{}, false, append(warnings, fmt.Sprintf(
+			"attribution notes on %d commits disagree about %s at blob %s; none used", len(commits), path, blob)), nil
+	}
+	return note, found, warnings, nil
+}
+
+// findRenamed resolves a file that no note recorded at its path from notes
+// that recorded the same bytes under a name the file had earlier on the
+// first-parent history of start, as when main renamed a file that a pull
+// request changed under the old name. Line attribution depends only on the
+// bytes, so the note's ranges apply as they are. Every candidate must agree,
+// and the returned note records the file at path too. Rename history is
+// read only when the index has the blob at another path, which is rare.
+func (finder *Finder) findRenamed(start, path, blob string) (model.Note, bool, []string, error) {
+	if !model.ValidObjectID(blob) {
+		return model.Note{}, false, nil, nil
+	}
+	warnings := finder.indexContent()
+	elsewhere := func(note model.Note) []model.NoteFile {
+		var files []model.NoteFile
+		for name, file := range note.Files {
+			if name != path && file.Blob == blob {
+				files = append(files, file)
+			}
+		}
+		return files
+	}
+	if len(finder.candidates(finder.byBlob[blob], elsewhere)) == 0 {
+		return model.Note{}, false, warnings, nil
+	}
+	former, err := finder.formerPaths(start, path)
+	if err != nil || len(former) == 0 {
+		return model.Note{}, false, warnings, err
+	}
+	atFormer := func(note model.Note) []model.NoteFile {
+		var files []model.NoteFile
+		for _, name := range former {
+			if file, ok := note.Files[name]; ok && file.Blob == blob {
+				files = append(files, file)
+			}
+		}
+		return files
+	}
+	var commits []string
+	for _, name := range former {
+		commits = append(commits, finder.byContent[contentKey{path: name, blob: blob}]...)
+	}
+	commits = finder.candidates(commits, atFormer)
+	note, file, found, disagree, err := finder.agreedNote(commits, atFormer)
+	if err != nil {
+		return model.Note{}, false, warnings, err
+	}
+	if disagree {
+		return model.Note{}, false, append(warnings, fmt.Sprintf(
+			"attribution notes disagree about blob %s under the earlier names of %s; none used", blob, path)), nil
+	}
+	if !found {
+		return model.Note{}, false, warnings, nil
+	}
+	note.Files = maps.Clone(note.Files)
+	note.Files[path] = file
+	return note, true, warnings, nil
+}
+
+// formerPaths returns the other names path had on the first-parent history
+// of start, newest first, following renames.
+func (finder *Finder) formerPaths(start, path string) ([]string, error) {
+	key := contentKey{path: path, blob: start}
+	if former, ok := finder.renames[key]; ok {
+		return former, nil
+	}
+	history, err := finder.repo.PathHistory(start, path, maxRenameHistory)
+	if err != nil {
+		return nil, err
+	}
+	var former []string
+	for _, entry := range history {
+		if entry.Path != path && !slices.Contains(former, entry.Path) {
+			former = append(former, entry.Path)
+		}
+	}
+	if finder.renames == nil {
+		finder.renames = map[contentKey][]string{}
+	}
+	finder.renames[key] = former
+	return former, nil
+}
+
+// candidates returns the indexed commits plus the commits whose notes this
+// Finder wrote that match, sorted, so the same notes always give the same
+// answer.
+func (finder *Finder) candidates(indexed []string, match func(model.Note) []model.NoteFile) []string {
+	commits := append([]string(nil), indexed...)
+	for commit, note := range finder.written {
+		if len(match(note)) > 0 {
 			commits = append(commits, commit)
 		}
 	}
 	sort.Strings(commits)
-	commits = slices.Compact(commits)
-	var chosen model.Note
-	found := false
+	return slices.Compact(commits)
+}
+
+// agreedNote reads the notes of commits and returns the first one whose
+// matching files exist. disagree is true when matching files, within one
+// note or across notes, carry different ranges.
+func (finder *Finder) agreedNote(
+	commits []string,
+	match func(model.Note) []model.NoteFile,
+) (chosen model.Note, file model.NoteFile, found, disagree bool, err error) {
 	for _, commit := range commits {
 		note, ok := finder.written[commit]
 		if !ok {
@@ -566,7 +700,7 @@ func (finder *Finder) findByContent(path, blob string) (model.Note, bool, []stri
 			}
 			decoded, err := finder.note(commit, noteBlob)
 			if err != nil {
-				return model.Note{}, false, warnings, err
+				return model.Note{}, model.NoteFile{}, false, false, err
 			}
 			note = decoded.note
 			if decoded.err != nil {
@@ -574,19 +708,17 @@ func (finder *Finder) findByContent(path, blob string) (model.Note, bool, []stri
 			}
 		}
 		// The index is a cache on disk; only the note itself is evidence.
-		if file, ok := note.Files[path]; !ok || file.Blob != blob {
-			continue
-		}
-		if !found {
-			chosen, found = note, true
-			continue
-		}
-		if !slices.Equal(chosen.Files[path].Ranges, note.Files[path].Ranges) {
-			return model.Note{}, false, append(warnings, fmt.Sprintf(
-				"attribution notes on %d commits disagree about %s at blob %s; none used", len(commits), path, blob)), nil
+		for _, matched := range match(note) {
+			if !found {
+				chosen, file, found = note, matched, true
+				continue
+			}
+			if !slices.Equal(file.Ranges, matched.Ranges) {
+				return model.Note{}, model.NoteFile{}, false, true, nil
+			}
 		}
 	}
-	return chosen, found, warnings, nil
+	return chosen, file, found, false, nil
 }
 
 // indexContent maps every listed note's files to the commits that carry
@@ -598,6 +730,7 @@ func (finder *Finder) indexContent() []string {
 		return nil
 	}
 	finder.byContent = map[contentKey][]string{}
+	finder.byBlob = map[string][]string{}
 	finder.notedPaths = map[string]int{}
 	if finder.noted == nil {
 		noted, err := finder.repo.ListNotes()
@@ -607,10 +740,17 @@ func (finder *Finder) indexContent() []string {
 		finder.noted = noted
 	}
 	files, warnings := finder.noteFiles()
+	entries := 0
+	for _, noteBlob := range finder.noted {
+		entries += len(files[noteBlob])
+	}
+	finder.byContent = make(map[contentKey][]string, entries)
+	finder.byBlob = make(map[string][]string, entries)
 	for commit, noteBlob := range finder.noted {
 		for _, file := range files[noteBlob] {
 			key := contentKey{path: file.Path, blob: file.Blob}
 			finder.byContent[key] = append(finder.byContent[key], commit)
+			finder.byBlob[file.Blob] = append(finder.byBlob[file.Blob], commit)
 			finder.notedPaths[file.Path]++
 		}
 	}

@@ -449,7 +449,9 @@ done
 # forge's own commit moved another file, so the merged file matches the
 # pull request's notes exactly. With same-file, a teammate changed the
 # first line of the same file on main, so clones reconstruct the pull
-# request's content to resolve it.
+# request's content to resolve it. With rename, a teammate renamed the file
+# on main, so the merged file holds the pull request's content under a
+# name its notes never recorded.
 no_action_case() {
   local method="$1" main_change="$2" dir="$WORK/no-action-$1-$2"
   local label="no-action $method $main_change"
@@ -475,10 +477,16 @@ no_action_case() {
   local feature
   feature="$(git -C "$dir/dev" rev-parse feature)"
   git -C "$dir/dev" switch -q main
+  local file=app.txt
   if [[ "$main_change" == same-file ]]; then
     printf 'human top, edited on main\nhuman middle\nhuman base\n' >"$dir/dev/app.txt"
     git -C "$dir/dev" commit -qam "main edits app.txt" || fail "$label: main edit"
     git -C "$dir/dev" push -q origin main || fail "$label: push main edit"
+  elif [[ "$main_change" == rename ]]; then
+    git -C "$dir/dev" mv app.txt moved.txt
+    git -C "$dir/dev" commit -qm "main renames app.txt" || fail "$label: main rename"
+    git -C "$dir/dev" push -q origin main || fail "$label: push main rename"
+    file=moved.txt
   fi
 
   git clone -q --no-local --template= "$dir/remote.git" "$dir/server" 2>/dev/null || fail "$label: clone server"
@@ -519,7 +527,7 @@ no_action_case() {
   fi
   (cd "$dir/reader" && "$BIN" fetch-notes >/dev/null) || fail "$label: reader fetch-notes"
   local blame
-  blame="$(cd "$dir/reader" && "$BIN" blame app.txt)" || fail "$label: reader blame"
+  blame="$(cd "$dir/reader" && "$BIN" blame "$file")" || fail "$label: reader blame"
   require "$label: squashed ai lines resolved" "$blame" "ai:claude/noact-model"
   if grep -q untracked <<<"$blame"; then
     fail "$label: reader blame marked squashed lines untracked: $blame"
@@ -527,9 +535,9 @@ no_action_case() {
 
   local out
   out="$(git -C "$dir/dev" pull -q --ff-only 2>&1)" || fail "$label: dev pull: $out"
-  printf 'human three\n' >>"$dir/dev/app.txt"
+  printf 'human three\n' >>"$dir/dev/$file"
   git -C "$dir/dev" commit -qam "human three" || fail "$label: commit after pull"
-  blame="$(cd "$dir/dev" && "$BIN" blame app.txt)" || fail "$label: blame after pull"
+  blame="$(cd "$dir/dev" && "$BIN" blame "$file")" || fail "$label: blame after pull"
   require "$label: inherited ai lines after pull" "$blame" "ai:claude/noact-model"
   if grep -q untracked <<<"$blame"; then
     fail "$label: commit after pull marked inherited lines untracked: $blame"
@@ -558,7 +566,7 @@ no_action_case() {
 }
 
 for method in squash rebase merge; do
-  for main_change in other-file same-file; do
+  for main_change in other-file same-file rename; do
     step "a forge's $method resolves without the GitHub Action when main moved $main_change"
     no_action_case "$method" "$main_change"
   done

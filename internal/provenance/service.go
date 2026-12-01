@@ -441,6 +441,8 @@ type sessionMetrics map[string]*model.NoteSession
 
 // Annotate writes deterministic attribution for HEAD.
 func Annotate(repo *gitcmd.Repo) (AnnotateResult, error) {
+	// Note and blob reads share one cat-file process.
+	defer repo.StartBatch()()
 	dataStore := store.New(repo.GitDir)
 	commonLock, err := lock.Acquire(filepath.Join(repo.CommonDir, "attributed", "notes.lock"), lockTimeout)
 	if err != nil {
@@ -1326,6 +1328,7 @@ type BlameCollection struct {
 
 // BlameHead reads all files from the attribution note attached to HEAD.
 func BlameHead(repo *gitcmd.Repo) (BlameCollection, error) {
+	defer repo.StartBatch()()
 	head, note, err := headNote(repo)
 	if err != nil {
 		return BlameCollection{}, err
@@ -1392,6 +1395,7 @@ func blameCandidates(repo *gitcmd.Repo, rawPath string) ([]string, error) {
 
 // BlameHeadFile reads one file from the attribution note attached to HEAD.
 func BlameHeadFile(repo *gitcmd.Repo, path string) (BlameResult, error) {
+	defer repo.StartBatch()()
 	head, note, err := headNote(repo)
 	if err != nil {
 		return BlameResult{}, err
@@ -1510,6 +1514,7 @@ func blameNotedFile(
 
 // Blame reads line attribution for path at HEAD.
 func Blame(repo *gitcmd.Repo, path string) (BlameResult, error) {
+	defer repo.StartBatch()()
 	head, err := repo.Head()
 	if err != nil {
 		return BlameResult{}, err

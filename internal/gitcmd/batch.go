@@ -115,6 +115,78 @@ func (repo *Repo) startObjectBatch() (*objectBatch, error) {
 	}, nil
 }
 
+// ErrNoteUnavailable reports a note blob that StreamNoteBlobs could not
+// read because it is missing or is not a blob.
+var ErrNoteUnavailable = errors.New("attribution note blob is unavailable")
+
+// StreamNoteBlobs reads many note blobs with one cat-file process that
+// receives every ID up front, so reading thousands of notes costs no round
+// trip per note. visit sees each blob in order, or an error for one that is
+// missing, not a blob, or larger than ReadNoteBlob allows; an error visit
+// returns stops the stream. The whole stream shares one time limit per
+// 10,000 notes.
+func (repo *Repo) StreamNoteBlobs(oids []string, visit func(oid string, data []byte, err error) error) error {
+	for _, oid := range oids {
+		if !model.ValidObjectID(oid) {
+			return errors.New("invalid note blob object ID")
+		}
+	}
+	if len(oids) == 0 {
+		return nil
+	}
+	timeout := commandTimeout * time.Duration(1+len(oids)/10_000)
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	command := exec.CommandContext(ctx, repo.gitBin, catFile, "--batch")
+	command.Dir = repo.Root
+	command.Env = append(gitEnvironment(),
+		"GIT_TERMINAL_PROMPT=0",
+		"GIT_ATTRIBUTED_NESTED=1",
+		"LC_ALL=C",
+	)
+	command.Stdin = strings.NewReader(strings.Join(oids, "\n") + "\n")
+	pipe, err := command.StdoutPipe()
+	if err != nil {
+		return fmt.Errorf("git %s: %w", readNoteOp, err)
+	}
+	if err := command.Start(); err != nil {
+		return fmt.Errorf("git %s: %w", readNoteOp, err)
+	}
+	stdout := bufio.NewReaderSize(pipe, 64<<10)
+	var streamErr error
+	for _, oid := range oids {
+		data, outcome, err := readBatchResponse(stdout, oid, maxNoteBytes)
+		if err != nil {
+			streamErr = fmt.Errorf("git %s: %w", readNoteOp, err)
+			break
+		}
+		switch outcome {
+		case batchBlob:
+			err = visit(oid, data, nil)
+		case batchTooLarge:
+			err = visit(oid, nil, fmt.Errorf("git %s: %w of %d bytes", readNoteOp, ErrOutputLimit, maxNoteBytes))
+		default:
+			err = visit(oid, nil, fmt.Errorf("%w: %s", ErrNoteUnavailable, oid))
+		}
+		if err != nil {
+			streamErr = err
+			break
+		}
+	}
+	if streamErr != nil {
+		cancel()
+		_ = command.Wait()
+		return streamErr
+	}
+	if err := command.Wait(); err != nil {
+		if ctx.Err() != nil {
+			return fmt.Errorf("git %s timed out: %w", readNoteOp, ctx.Err())
+		}
+		return fmt.Errorf("git %s: %w", readNoteOp, err)
+	}
+	return nil
+}
+
 // close ends the process. Every answer it owes was already read, so it is
 // stopped instead of waiting for it to notice the closed input.
 func (batch *objectBatch) close() {
@@ -166,7 +238,12 @@ func (batch *objectBatch) readLocked(oid string, limit int) ([]byte, batchOutcom
 	if _, err := io.WriteString(batch.stdin, oid+"\n"); err != nil {
 		return nil, batchOther, err
 	}
-	header, err := batch.stdout.ReadString('\n')
+	return readBatchResponse(batch.stdout, oid, limit)
+}
+
+// readBatchResponse reads cat-file --batch's answer for oid.
+func readBatchResponse(stdout *bufio.Reader, oid string, limit int) ([]byte, batchOutcome, error) {
+	header, err := stdout.ReadString('\n')
 	if err != nil {
 		return nil, batchOther, err
 	}
@@ -182,7 +259,7 @@ func (batch *objectBatch) readLocked(oid string, limit int) ([]byte, batchOutcom
 		return nil, batchOther, errors.New("invalid cat-file batch size")
 	}
 	if fields[1] != "blob" || size > int64(limit) {
-		if _, err := io.CopyN(io.Discard, batch.stdout, size+1); err != nil {
+		if _, err := io.CopyN(io.Discard, stdout, size+1); err != nil {
 			return nil, batchOther, err
 		}
 		if fields[1] != "blob" {
@@ -191,7 +268,7 @@ func (batch *objectBatch) readLocked(oid string, limit int) ([]byte, batchOutcom
 		return nil, batchTooLarge, nil
 	}
 	data := make([]byte, size+1)
-	if _, err := io.ReadFull(batch.stdout, data); err != nil {
+	if _, err := io.ReadFull(stdout, data); err != nil {
 		return nil, batchOther, err
 	}
 	if data[size] != '\n' {

@@ -781,6 +781,136 @@ func TestFinderReconstructsSquashCommitThatMainAlsoChanged(t *testing.T) {
 	}
 }
 
+// renameHistory has main rename old.txt to new.txt, and edit its first line
+// too when mainEdits is set, while a pull request appends a line to
+// old.txt. The forge's squash commit holds new.txt, a path the pull
+// request's note never recorded.
+func renameHistory(t *testing.T, mainEdits bool) (history notedHistory, squash string, mainAI, prAI model.Attribution) {
+	t.Helper()
+	history = newNotedHistory(t)
+	human := model.Attribution{Author: model.AuthorHuman}
+	mainAI = model.Attribution{Author: model.AuthorAI, Agent: "claude", Model: "main-model", Session: "main"}
+	prAI = model.Attribution{Author: model.AuthorAI, Agent: "codex", Model: "pr-model", Session: "pr"}
+	lines := "one\ntwo\nthree\nfour\nfive\n"
+
+	history.write("old.txt", lines)
+	base := history.commit("base")
+	history.noteOn(base, map[string][]model.Range{"old.txt": {{Start: 1, End: 5, Attribution: human}}})
+
+	history.git("switch", "-q", "-c", "feature")
+	history.write("old.txt", lines+"pr line\n")
+	feature := history.commit("feature")
+	history.noteOn(feature, map[string][]model.Range{
+		"old.txt": {{Start: 1, End: 5, Attribution: human}, {Start: 6, End: 6, Attribution: prAI}},
+	})
+
+	history.git("switch", "-q", "main")
+	history.git("mv", "old.txt", "new.txt")
+	renamed := history.commit("rename")
+	history.noteOn(renamed, map[string][]model.Range{"new.txt": {{Start: 1, End: 5, Attribution: human}}})
+	if mainEdits {
+		history.write("new.txt", "ONE\ntwo\nthree\nfour\nfive\n")
+		edited := history.commit("main edits")
+		history.noteOn(edited, map[string][]model.Range{
+			"new.txt": {{Start: 1, End: 1, Attribution: mainAI}, {Start: 2, End: 5, Attribution: human}},
+		})
+	}
+
+	squash = history.squashAway("feature", feature)
+	return history, squash, mainAI, prAI
+}
+
+func TestFinderResolvesAFileMainRenamedUnderItsEarlierName(t *testing.T) {
+	t.Parallel()
+	history, squash, _, prAI := renameHistory(t, false)
+	blob, _, err := history.repo.BlobID(squash, "new.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	note, found, warnings, err := NewFinder(history.repo).Find(squash, "new.txt", blob)
+	if err != nil || !found || len(warnings) != 0 {
+		t.Fatalf("Find(new.txt) = %t, %v, %v", found, warnings, err)
+	}
+	want := model.NoteFile{Blob: blob, Ranges: []model.Range{
+		{Start: 1, End: 5, Attribution: model.Attribution{Author: model.AuthorHuman}},
+		{Start: 6, End: 6, Attribution: prAI},
+	}}
+	if !reflect.DeepEqual(note.Files["new.txt"], want) {
+		t.Fatalf("Find(new.txt) = %+v, want %+v", note.Files["new.txt"], want)
+	}
+	// The same bytes at a path that was never old.txt stay unresolved.
+	history.git("switch", "-q", "-c", "copy")
+	history.write("copy.txt", "one\ntwo\nthree\nfour\nfive\npr line\n")
+	copied := history.commit("copy")
+	if _, found, _, err := NewFinder(history.repo).Find(copied, "copy.txt", blob); err != nil || found {
+		t.Fatalf("Find(copy.txt) = %t, %v; a copy is not a rename", found, err)
+	}
+}
+
+func TestFinderReconstructsAFileMainRenamedAndChanged(t *testing.T) {
+	t.Parallel()
+	history, squash, mainAI, prAI := renameHistory(t, true)
+	blob, _, err := history.repo.BlobID(squash, "new.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	note, found, warnings, err := NewFinder(history.repo).Find(squash, "new.txt", blob)
+	if err != nil || !found || len(warnings) != 0 {
+		t.Fatalf("Find(new.txt) = %t, %v, %v", found, warnings, err)
+	}
+	want := model.NoteFile{Blob: blob, Ranges: []model.Range{
+		{Start: 1, End: 1, Attribution: mainAI},
+		{Start: 2, End: 5, Attribution: model.Attribution{Author: model.AuthorHuman}},
+		{Start: 6, End: 6, Attribution: prAI},
+	}}
+	if !reflect.DeepEqual(note.Files["new.txt"], want) {
+		t.Fatalf("Find(new.txt) = %+v, want %+v", note.Files["new.txt"], want)
+	}
+}
+
+func TestFinderReconstructsAFileThePullRequestRenamedWhileMainChangedIt(t *testing.T) {
+	t.Parallel()
+	history := newNotedHistory(t)
+	human := model.Attribution{Author: model.AuthorHuman}
+	mainAI := model.Attribution{Author: model.AuthorAI, Agent: "claude", Model: "main-model", Session: "main"}
+	prAI := model.Attribution{Author: model.AuthorAI, Agent: "codex", Model: "pr-model", Session: "pr"}
+	lines := "one\ntwo\nthree\nfour\nfive\n"
+	history.write("old.txt", lines)
+	base := history.commit("base")
+	history.noteOn(base, map[string][]model.Range{"old.txt": {{Start: 1, End: 5, Attribution: human}}})
+	history.git("switch", "-q", "-c", "feature")
+	history.git("mv", "old.txt", "new.txt")
+	history.write("new.txt", lines+"pr line\n")
+	feature := history.commit("feature")
+	history.noteOn(feature, map[string][]model.Range{
+		"new.txt": {{Start: 1, End: 5, Attribution: human}, {Start: 6, End: 6, Attribution: prAI}},
+	})
+	history.git("switch", "-q", "main")
+	history.write("old.txt", "ONE\ntwo\nthree\nfour\nfive\n")
+	edited := history.commit("main edits")
+	history.noteOn(edited, map[string][]model.Range{
+		"old.txt": {{Start: 1, End: 1, Attribution: mainAI}, {Start: 2, End: 5, Attribution: human}},
+	})
+	squash := history.squashAway("feature", feature)
+
+	blob, _, err := history.repo.BlobID(squash, "new.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	note, found, warnings, err := NewFinder(history.repo).Find(squash, "new.txt", blob)
+	if err != nil || !found || len(warnings) != 0 {
+		t.Fatalf("Find(new.txt) = %t, %v, %v", found, warnings, err)
+	}
+	want := model.NoteFile{Blob: blob, Ranges: []model.Range{
+		{Start: 1, End: 1, Attribution: mainAI},
+		{Start: 2, End: 5, Attribution: human},
+		{Start: 6, End: 6, Attribution: prAI},
+	}}
+	if !reflect.DeepEqual(note.Files["new.txt"], want) {
+		t.Fatalf("Find(new.txt) = %+v, want %+v", note.Files["new.txt"], want)
+	}
+}
+
 func TestFinderReconstructionMustMatchARecordedBlob(t *testing.T) {
 	t.Parallel()
 	history, squash, _, _ := driftHistory(t)
@@ -830,15 +960,15 @@ func TestContentIndexIsReusedAcrossRuns(t *testing.T) {
 	if _, found, _, err := indexing.Find(squash, "f", f); err != nil || !found {
 		t.Fatalf("Find(f) after a new note = %t, %v", found, err)
 	}
-	if _, read := indexing.decoded[stray]; !read {
-		t.Fatal("the new note was not indexed")
+	if indexing.indexReads != 1 {
+		t.Fatalf("indexing read %d notes, want only the new one", indexing.indexReads)
 	}
 	reusing := NewFinder(repo)
 	if _, found, warnings, err := reusing.Find(squash, "f", f); err != nil || !found || len(warnings) != 0 {
 		t.Fatalf("Find(f) with a saved index = %t, %v, %v", found, warnings, err)
 	}
-	if _, read := reusing.decoded[stray]; read {
-		t.Fatal("a run with a saved index read an indexed note again")
+	if reusing.indexReads != 0 {
+		t.Fatalf("a run with a saved index read %d notes again", reusing.indexReads)
 	}
 	if reusing.byContent[contentKey{path: "z", blob: f}] == nil {
 		t.Fatal("the saved index lost the new note's file")

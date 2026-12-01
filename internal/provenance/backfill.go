@@ -50,6 +50,7 @@ func BackfillNotes(repo *gitcmd.Repo, tip string) (result BackfillResult, err er
 		return result, err
 	}
 	defer commonLock.Release()
+	defer repo.StartBatch()()
 	commits, err := unnotedFirstParents(repo, tip)
 	if err != nil || len(commits) == 0 {
 		return result, err

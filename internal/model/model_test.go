@@ -256,6 +256,25 @@ func TestAttributionLabel(t *testing.T) {
 
 func TestObjectIDAndNewState(t *testing.T) {
 	t.Parallel()
+	for value, want := range map[string]bool{
+		"abcd1234":                    true,
+		"ABCDEF09":                    true,
+		strings.Repeat("f", 128):      true,
+		strings.Repeat("f", 129):      false,
+		"xyz":                         false,
+		"abc":                         false,
+		"abcg":                        false,
+		"abc ":                        false,
+		"abcd\n":                      false,
+		"ａｂｃｄ":                        false,
+		"":                            false,
+		strings.Repeat("0", 40):       true,
+		strings.Repeat("0", 39) + "/": false,
+	} {
+		if got := ValidObjectID(value); got != want {
+			t.Errorf("ValidObjectID(%q) = %t, want %t", value, got, want)
+		}
+	}
 	if !ValidObjectID("abcd1234") || ValidObjectID("xyz") || ValidObjectID("abc") {
 		t.Fatal("ValidObjectID returned an unexpected result")
 	}
