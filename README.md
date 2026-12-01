@@ -39,6 +39,8 @@ Supported agents: Claude Code, Factory Droid, Codex, GitHub Copilot CLI and VS C
 brew install amichne/tap/git-attributed
 ```
 
+To upgrade, refresh the tap first, because Homebrew updates it at most once a day on its own: `brew update && brew upgrade --cask amichne/tap/git-attributed`.
+
 Or, with Go 1.24 or later: `go install github.com/amichne/attributed/cmd/git-attributed@latest`. Release archives carry checksums and build provenance attestations.
 
 ## Quick start
