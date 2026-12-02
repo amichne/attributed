@@ -56,6 +56,9 @@ type Repo struct {
 	batch     *batchScope
 	trees     map[string]map[string]treeEntry
 	idLength  int
+	// localOnly and partialClone are set by AvoidLazyFetch.
+	localOnly    bool
+	partialClone *bool
 }
 
 // Change describes one path changed by a commit.
@@ -1700,11 +1703,7 @@ func (repo *Repo) runOutput(
 	defer cancel()
 	command := exec.CommandContext(ctx, repo.gitBin, args...)
 	command.Dir = repo.Root
-	command.Env = append(gitEnvironment(),
-		"GIT_TERMINAL_PROMPT=0",
-		"GIT_ATTRIBUTED_NESTED=1",
-		"LC_ALL=C",
-	)
+	command.Env = repo.commandEnvironment()
 	command.Stdin = stdin
 	stderr := limitedBuffer{limit: maxOutputBytes}
 	command.Stdout = stdout
@@ -1725,6 +1724,9 @@ func (repo *Repo) runOutput(
 		var exitErr *exec.ExitError
 		if errors.As(err, &exitErr) {
 			exitCode = exitErr.ExitCode()
+		}
+		if repo.notLocal(exitCode) {
+			err = fmt.Errorf("%w: %w", ErrObjectNotLocal, err)
 		}
 		return stderrText, &CommandError{
 			Operation: operation,

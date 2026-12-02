@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"time"
 
 	"github.com/amichne/attributed/internal/gitcmd"
 	"github.com/amichne/attributed/internal/lock"
@@ -20,6 +21,9 @@ const (
 	// walks back from the tip.
 	maxBackfillCommits = 64
 	backfillLedgerFile = "backfilled-notes.json"
+	// adoptionSlack allows for clocks that disagree between the clone that
+	// wrote the first note and the forge that made a later merge commit.
+	adoptionSlack = 24 * time.Hour
 )
 
 // BackfillResult reports the notes a backfill wrote, oldest commit first.
@@ -44,12 +48,17 @@ type backfillLedger map[string]string
 // The note holds what blame and the next commit would find anyway, so it
 // adds no new claim. Writing it lets tools that read notes directly see the
 // attribution, and pushing it spares other clones the work.
+//
+// The backfill runs from a hook after a pull, so it downloads nothing: in a
+// partial clone, a commit whose trees or blobs are not here gets no note,
+// and a clone that has them writes and pushes it instead.
 func BackfillNotes(repo *gitcmd.Repo, tip string) (result BackfillResult, err error) {
 	commonLock, err := lock.Acquire(filepath.Join(repo.CommonDir, "attributed", "notes.lock"), lockTimeout)
 	if err != nil {
 		return result, err
 	}
 	defer commonLock.Release()
+	defer repo.AvoidLazyFetch()()
 	defer repo.StartBatch()()
 	commits, err := unnotedFirstParents(repo, tip)
 	if err != nil || len(commits) == 0 {
@@ -62,6 +71,9 @@ func BackfillNotes(repo *gitcmd.Repo, tip string) (result BackfillResult, err er
 	finder := notes.NewFinder(repo)
 	for _, commit := range commits {
 		note, complete, err := backfilledNote(repo, finder, commit)
+		if errors.Is(err, gitcmd.ErrObjectNotLocal) {
+			continue
+		}
 		if err != nil {
 			return result, err
 		}
@@ -92,24 +104,34 @@ func BackfillNotes(repo *gitcmd.Repo, tip string) (result BackfillResult, err er
 
 // unnotedFirstParents returns the commits from tip back to the first noted
 // one, oldest first, so each backfilled note is visible to the next.
+//
+// The walk also stops at commits made before the first attribution note,
+// less adoptionSlack: a forge can only have merged noted work after notes
+// existed. Without that stop, the first pull after a team adopts Attributed
+// would try to resolve maxBackfillCommits commits from before adoption,
+// none of which can resolve.
 func unnotedFirstParents(repo *gitcmd.Repo, tip string) ([]string, error) {
+	adopted, found, err := repo.NotesStart()
+	if err != nil || !found {
+		return nil, err
+	}
+	history, err := repo.FirstParentTimes(tip, maxBackfillCommits)
+	if err != nil {
+		return nil, err
+	}
+	earliest := adopted.Add(-adoptionSlack)
 	var commits []string
-	for commit := tip; commit != "" && len(commits) < maxBackfillCommits; {
-		if _, found, err := repo.ReadNote(commit); err != nil || found {
+	for _, entry := range history {
+		if entry.Time.Before(earliest) {
+			break
+		}
+		if _, noted, err := repo.ReadNote(entry.Commit); err != nil || noted {
 			if err != nil {
 				return nil, err
 			}
 			break
 		}
-		commits = append(commits, commit)
-		parents, err := repo.Parents(commit)
-		if err != nil {
-			return nil, err
-		}
-		commit = ""
-		if len(parents) > 0 {
-			commit = parents[0]
-		}
+		commits = append(commits, entry.Commit)
 	}
 	slices.Reverse(commits)
 	return commits, nil
