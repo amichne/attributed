@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.1](https://github.com/amichne/attributed/compare/v0.6.0...v0.6.1) (2026-12-03)
+
+
+### Bug Fixes
+
+* stop the post-pull backfill from downloading history ([#50](https://github.com/amichne/attributed/issues/50)) ([26a29e9](https://github.com/amichne/attributed/commit/26a29e9674c846d032b474d0cb807ac340306565))
+
 ## [0.6.0](https://github.com/amichne/attributed/compare/v0.5.0...v0.6.0) (2026-12-01)
 
 
