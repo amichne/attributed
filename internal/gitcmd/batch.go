@@ -90,11 +90,7 @@ func (repo *Repo) startObjectBatch() (*objectBatch, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	command := exec.CommandContext(ctx, repo.gitBin, catFile, "--batch")
 	command.Dir = repo.Root
-	command.Env = append(gitEnvironment(),
-		"GIT_TERMINAL_PROMPT=0",
-		"GIT_ATTRIBUTED_NESTED=1",
-		"LC_ALL=C",
-	)
+	command.Env = repo.commandEnvironment()
 	var stdout io.ReadCloser
 	stdin, err := command.StdinPipe()
 	if err == nil {
@@ -139,11 +135,7 @@ func (repo *Repo) StreamNoteBlobs(oids []string, visit func(oid string, data []b
 	defer cancel()
 	command := exec.CommandContext(ctx, repo.gitBin, catFile, "--batch")
 	command.Dir = repo.Root
-	command.Env = append(gitEnvironment(),
-		"GIT_TERMINAL_PROMPT=0",
-		"GIT_ATTRIBUTED_NESTED=1",
-		"LC_ALL=C",
-	)
+	command.Env = repo.commandEnvironment()
 	command.Stdin = strings.NewReader(strings.Join(oids, "\n") + "\n")
 	pipe, err := command.StdoutPipe()
 	if err != nil {

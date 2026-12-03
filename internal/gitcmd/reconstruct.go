@@ -27,12 +27,22 @@ type PathVersion struct {
 	Added bool
 }
 
+// pathHistoryWindow bounds the first-parent commits PathHistory reads. Its
+// limit counts commits that changed the file, so a file nobody touched for
+// a long time would otherwise make Git read the tree of every commit back
+// to the file's creation, and download each of them in a treeless clone.
+const pathHistoryWindow = 1000
+
 // PathHistory returns up to limit commits on the first-parent history of
 // start that changed path against their first parent, newest first. It
 // follows renames, so each entry carries the path the file had in that
 // commit, and ends at the commit that created the file, by adding or by
-// copying it.
+// copying it, or at the last of the pathHistoryWindow commits it reads.
 func (repo *Repo) PathHistory(start, path string, limit int) ([]PathVersion, error) {
+	return repo.pathHistory(start, path, limit, pathHistoryWindow)
+}
+
+func (repo *Repo) pathHistory(start, path string, limit, window int) ([]PathVersion, error) {
 	if !model.ValidObjectID(start) {
 		return nil, errors.New("invalid start commit object ID")
 	}
@@ -43,11 +53,26 @@ func (repo *Repo) PathHistory(start, path string, limit int) ([]PathVersion, err
 	if limit <= 0 {
 		return nil, nil
 	}
-	out, err := repo.run(pathChangesOp, nil,
+	args := []string{
 		"-c", "log.showSignature=false", "-c", "core.quotePath=false",
 		"log", "--first-parent", "--follow", "-M", "-z", "--no-color", "--no-ext-diff",
-		"--format=%H", "--name-status", "--max-count="+strconv.Itoa(limit),
-		start, "--", ":(literal)"+path)
+		"--format=%H", "--name-status", "--max-count=" + strconv.Itoa(limit),
+		start,
+	}
+	// The window's first excluded commit comes from commits alone, which
+	// every partial clone has, so finding it reads no tree.
+	out, err := repo.run(pathChangesOp, nil,
+		"rev-list", "--first-parent", "--skip="+strconv.Itoa(window), "--max-count=1", start)
+	if err != nil {
+		return nil, err
+	}
+	if boundary := strings.TrimSpace(string(out)); boundary != "" {
+		if !model.ValidObjectID(boundary) {
+			return nil, errors.New("git returned an invalid path history boundary")
+		}
+		args = append(args, "^"+boundary)
+	}
+	out, err = repo.run(pathChangesOp, nil, append(args, "--", ":(literal)"+path)...)
 	if err != nil {
 		return nil, err
 	}
