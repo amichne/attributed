@@ -91,7 +91,8 @@ type copilotPayload struct {
 }
 
 // parseCopilot reads Copilot hook input. Copilot sends no model, so AI
-// events carry the fallback model.
+// events carry the fallback model and name the Copilot session whose events
+// log records the model of each tool call.
 func parseCopilot(explicit model.Author, data []byte) (Event, bool, error) {
 	if explicit != model.AuthorHuman && explicit != model.AuthorAI {
 		return Event{}, false, errors.New("explicit type must be human or ai")
@@ -100,6 +101,20 @@ func parseCopilot(explicit model.Author, data []byte) (Event, bool, error) {
 	if err := json.Unmarshal(data, &payload); err != nil {
 		return Event{}, false, fmt.Errorf("decode copilot hook input: %w", err)
 	}
+	event, handled, err := copilotEvent(explicit, payload)
+	return withCopilotSession(event, payload.SessionID), handled, err
+}
+
+// withCopilotSession names the Copilot session of an AI event so its model
+// can be read from the session's events log.
+func withCopilotSession(event Event, sessionID string) Event {
+	if event.Type == model.AuthorAI {
+		event.CopilotSessionID = sessionID
+	}
+	return event
+}
+
+func copilotEvent(explicit model.Author, payload copilotPayload) (Event, bool, error) {
 	tool := strings.ToLower(payload.ToolName)
 	switch tool {
 	case "bash", "powershell":

@@ -2,7 +2,8 @@
 // Projected from Attributed's integrations/ source - do not edit the installed copy.
 // Scope: OpenCode fires these hooks for local tool executions only. MCP tool calls,
 // some subagent paths, and failed tool calls have no dedicated plugin hook.
-// OpenCode tool hooks do not expose model or agent context; payloads omit those fields.
+// OpenCode tool hooks do not expose the model, so the plugin records each session's
+// model from chat.message and chat.params and adds it to the payload as model.
 
 interface OpenCodeHookRule {
   id: string;
@@ -23,6 +24,8 @@ const HOOK_RULES: readonly OpenCodeHookRule[] = [
 const PAYLOAD_LIMIT_BYTES = 32768;
 const DEFAULT_TIMEOUT_MS = 30000;
 const KILL_GRACE_MS = 1000;
+const MAX_TRACKED_SESSIONS = 256;
+const MAX_MODEL_BYTES = 256;
 
 interface OpenCodePluginContext {
   directory: string;
@@ -38,6 +41,17 @@ interface OpenCodeToolInput {
 
 interface OpenCodeToolOutput {
   args?: unknown;
+}
+
+// The model fields of OpenCode's chat.message and chat.params hook input.
+interface OpenCodeChatMessageInput {
+  sessionID?: string;
+  model?: { modelID?: unknown };
+}
+
+interface OpenCodeChatParamsInput {
+  sessionID?: string;
+  model?: { id?: unknown };
 }
 
 interface OpenCodeToolResult {
@@ -148,7 +162,7 @@ function boundedPayload(payload: Record<string, unknown>): string {
     args: {},
     timestamp: payload.timestamp
   };
-  for (const key of ['sessionID', 'callID']) {
+  for (const key of ['sessionID', 'callID', 'model']) {
     const value = payload[key];
     if (typeof value === 'string' && payloadByteLength(value) <= 1024) {
       minimal[key] = value;
@@ -157,10 +171,32 @@ function boundedPayload(payload: Record<string, unknown>): string {
   return safeStringify(minimal);
 }
 
+// Session models, newest last, so the map stays bounded in a long-lived server.
+class SessionModels {
+  private readonly models = new Map<string, string>();
+
+  record(sessionID: unknown, model: unknown): void {
+    if (typeof sessionID !== 'string' || sessionID === '') return;
+    if (typeof model !== 'string' || model === '') return;
+    if (payloadByteLength(model) > MAX_MODEL_BYTES) return;
+    this.models.delete(sessionID);
+    this.models.set(sessionID, model);
+    if (this.models.size > MAX_TRACKED_SESSIONS) {
+      const oldest = this.models.keys().next().value;
+      if (oldest !== undefined) this.models.delete(oldest);
+    }
+  }
+
+  get(sessionID: unknown): string | undefined {
+    return typeof sessionID === 'string' ? this.models.get(sessionID) : undefined;
+  }
+}
+
 function buildPayload(
   rule: OpenCodeHookRule,
   input: OpenCodeToolInput,
   args: unknown,
+  model: string | undefined,
   result?: unknown
 ): Record<string, unknown> {
   const payload: Record<string, unknown> = {
@@ -173,6 +209,7 @@ function buildPayload(
     callID: input.callID,
     timestamp: new Date().toISOString()
   };
+  if (model !== undefined) payload.model = model;
   if (result !== undefined) payload.result = result;
   return payload;
 }
@@ -223,6 +260,7 @@ async function runRule(
 
 export const GitAttributedHooks = (context: OpenCodePluginContext) => {
   const projectRoot = context.worktree || context.directory;
+  const sessionModels = new SessionModels();
   const compiled: OpenCodeCompiledRule[] = [];
   for (const rule of HOOK_RULES) {
     if (rule.matcher === undefined) {
@@ -240,6 +278,14 @@ export const GitAttributedHooks = (context: OpenCodePluginContext) => {
   }
 
   return Promise.resolve({
+    // The model the user picked for the message; chat.params then names the
+    // model each request actually uses, which can differ for subagents.
+    'chat.message': async (input: OpenCodeChatMessageInput) => {
+      sessionModels.record(input.sessionID, input.model?.modelID);
+    },
+    'chat.params': async (input: OpenCodeChatParamsInput) => {
+      sessionModels.record(input.sessionID, input.model?.id);
+    },
     'tool.execute.before': async (input: OpenCodeToolInput, output: OpenCodeToolOutput) => {
       const running: Promise<void>[] = [];
       for (const entry of compiled) {
@@ -248,7 +294,9 @@ export const GitAttributedHooks = (context: OpenCodePluginContext) => {
         running.push(runRule(
           entry.rule,
           projectRoot,
-          boundedPayload(buildPayload(entry.rule, input, output.args))
+          boundedPayload(buildPayload(
+            entry.rule, input, output.args, sessionModels.get(input.sessionID)
+          ))
         ));
       }
       await Promise.all(running);
@@ -266,7 +314,9 @@ export const GitAttributedHooks = (context: OpenCodePluginContext) => {
         running.push(runRule(
           entry.rule,
           projectRoot,
-          boundedPayload(buildPayload(entry.rule, input, input.args, result))
+          boundedPayload(buildPayload(
+            entry.rule, input, input.args, sessionModels.get(input.sessionID), result
+          ))
         ));
       }
       await Promise.all(running);

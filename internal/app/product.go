@@ -121,11 +121,11 @@ func parseCheckpointArgs(env *Env, command *command, args []string) (checkpointA
 // resolveEventModel replaces the fallback model with the model named by the
 // session transcript or sidecar when the event allows it.
 func resolveEventModel(event preset.Event) preset.Event {
-	if event.Type != model.AuthorAI || event.Model != preset.FallbackModel || event.TranscriptPath == "" {
+	if event.Type != model.AuthorAI || event.Model != preset.FallbackModel {
 		return event
 	}
-	resolved, err := transcript.ResolveModel(event.TranscriptPath)
-	if err != nil || resolved == "" {
+	resolved := sessionModel(event)
+	if resolved == "" {
 		return event
 	}
 	candidate := event
@@ -136,6 +136,33 @@ func resolveEventModel(event preset.Event) preset.Event {
 		return event
 	}
 	return candidate
+}
+
+// sessionModel reads the event's model from the session record its agent
+// keeps: the transcript the hook named, then the Copilot CLI events log.
+// An empty result means no record named a model.
+func sessionModel(event preset.Event) string {
+	if event.TranscriptPath != "" {
+		if resolved, err := transcript.ResolveModel(event.TranscriptPath); err == nil && resolved != "" {
+			return resolved
+		}
+	}
+	if event.CopilotSessionID == "" {
+		return ""
+	}
+	home, err := transcript.CopilotHome()
+	if err != nil {
+		return ""
+	}
+	log, err := transcript.CopilotSessionLog(home, event.CopilotSessionID)
+	if err != nil {
+		return ""
+	}
+	resolved, err := transcript.ResolveCopilotModel(log, event.EventID)
+	if err != nil {
+		return ""
+	}
+	return resolved
 }
 
 func readCheckpointInput(input io.Reader) ([]byte, error) {
