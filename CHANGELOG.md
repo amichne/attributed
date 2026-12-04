@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.2](https://github.com/amichne/attributed/compare/v0.6.1...v0.6.2) (2026-12-04)
+
+
+### Bug Fixes
+
+* record the model for Copilot and OpenCode edits ([#52](https://github.com/amichne/attributed/issues/52)) ([9cc76e5](https://github.com/amichne/attributed/commit/9cc76e553930769087258aa3b5e91c33d0d75b0b))
+
 ## [0.6.1](https://github.com/amichne/attributed/compare/v0.6.0...v0.6.1) (2026-12-03)
 
 
