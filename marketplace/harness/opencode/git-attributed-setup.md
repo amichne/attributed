@@ -63,7 +63,7 @@ Linux, macOS, or WSL:
 ```sh
 (
   set -eu
-  sha256=c483c737589f19f259dbf35f6e9f85092cdd8c0b20916d45f90df689deb014c5
+  sha256=433cbce80965c5c1d22b7803cd9478ccb4c1f51dfbd16786c72a24b932ecc762
   plugin="$(mktemp)"
   trap 'rm -f "$plugin"' EXIT
   curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 -o "$plugin" \
@@ -88,7 +88,7 @@ Native Windows PowerShell, where `curl` is an alias for `Invoke-WebRequest`
 and rejects the flags above:
 
 ```powershell
-$sha256 = "c483c737589f19f259dbf35f6e9f85092cdd8c0b20916d45f90df689deb014c5"
+$sha256 = "433cbce80965c5c1d22b7803cd9478ccb4c1f51dfbd16786c72a24b932ecc762"
 $plugin = Join-Path ([IO.Path]::GetTempPath()) ("git-attributed-" + [guid]::NewGuid() + ".ts")
 try {
     irm "https://raw.githubusercontent.com/amichne/attributed/main/marketplace/harness/opencode/git-attributed.ts" -OutFile $plugin -ErrorAction Stop

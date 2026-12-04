@@ -28,7 +28,16 @@ Attributed records what the agent reports about its own edits, at the moment it 
   </Step>
 </Steps>
 
-When a hook event leaves out the model, Attributed reads the model name from the agent's local session transcript. It reads only that field and stores nothing else from the transcript.
+When a hook event leaves out the model, Attributed reads the model name from the agent's local session record. It reads only that field and stores nothing else from the record.
+
+| Agent | Where the model comes from |
+| --- | --- |
+| Codex, Cursor | The hook event |
+| Claude Code, Factory Droid | The session transcript the hook event names |
+| GitHub Copilot CLI | The tool call's entry in `session-state/<session>/events.jsonl` under `$COPILOT_HOME`, or `~/.copilot` |
+| OpenCode | The plugin records each session's model from `chat.params` and adds it to the hook payload |
+
+An agent that names no model anywhere is recorded with the model `unknown`.
 
 ## What a note records
 

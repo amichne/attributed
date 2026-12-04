@@ -54,6 +54,42 @@ func TestCopilotCheckpointFlow(t *testing.T) {
 	}
 }
 
+// Copilot hook input names no model; the session's events log, which
+// Copilot writes before it runs the tool's hooks, does.
+func TestCopilotCheckpointFlowReadsModelFromSessionLog(t *testing.T) {
+	copilotHome := t.TempDir()
+	t.Setenv("COPILOT_HOME", copilotHome)
+	sessionDir := filepath.Join(copilotHome, "session-state", "s-1")
+	if err := os.MkdirAll(sessionDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	log := strings.Join([]string{
+		`{"type":"session.model_change","data":{"newModel":"auto"}}`,
+		`{"type":"tool.execution_start","data":{"toolCallId":"call-0","toolName":"view","model":"other-model"}}`,
+		`{"type":"tool.execution_start","data":{"toolCallId":"call-1","toolName":"apply_patch","model":"mai-code-2-flash"}}`,
+		`{"type":"tool.execution_start","data":{"toolCallId":"call-2","toolName":"view","model":"later-model"}}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(filepath.Join(sessionDir, "events.jsonl"), []byte(log), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, preset := range []string{"copilot", "portable-copilot"} {
+		t.Run(preset, func(t *testing.T) {
+			root := appRepo(t)
+			appWrite(t, root, "file.txt", "base\n")
+			appCommit(t, root, "base")
+			payload := agentPayload(t, map[string]any{
+				"sessionId": "s-1", "cwd": root, "toolName": "edit", "toolCallId": "call-1",
+				"toolArgs": map[string]any{"path": filepath.Join(root, "file.txt")},
+			})
+			now := time.Date(2026, 11, 27, 12, 0, 0, 0, time.UTC)
+			stdout := runCheckpointBlameFlow(t, root, now, preset, payload, payload)
+			if !strings.Contains(stdout, "ai:"+strings.TrimPrefix(preset, "portable-")+"/mai-code-2-flash") {
+				t.Fatalf("blame %q does not attribute the line to the tool call's model", stdout)
+			}
+		})
+	}
+}
+
 func TestDevinCheckpointFlow(t *testing.T) {
 	t.Parallel()
 	root := appRepo(t)

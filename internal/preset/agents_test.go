@@ -102,8 +102,9 @@ func TestParseCapturedCopilotHooks(t *testing.T) {
 		want: Event{
 			Kind: model.CheckpointKindEdit, Type: model.AuthorAI,
 			Agent: "copilot", Model: FallbackModel, Session: session,
-			Paths:   []string{"/workspace/repo/hello.txt"},
-			EventID: "custom_call_x072qHqob0ZBgC645YSAujN6",
+			Paths:            []string{"/workspace/repo/hello.txt"},
+			EventID:          "custom_call_x072qHqob0ZBgC645YSAujN6",
+			CopilotSessionID: session,
 		},
 	}, {
 		name: "bash, after", preset: "copilot", author: model.AuthorAI,
@@ -111,7 +112,8 @@ func TestParseCapturedCopilotHooks(t *testing.T) {
 		want: Event{
 			Kind: model.CheckpointKindShellPost, Type: model.AuthorAI,
 			Agent: "copilot", Model: FallbackModel, Session: session,
-			EventID: "call_6yNn6L2Dtt0qHBv6ZV2O6msi",
+			EventID:          "call_6yNn6L2Dtt0qHBv6ZV2O6msi",
+			CopilotSessionID: session,
 		},
 	}, {
 		name: "bash, before", preset: "copilot", author: model.AuthorHuman,

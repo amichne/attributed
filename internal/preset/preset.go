@@ -26,6 +26,9 @@ type Event struct {
 	EventID        string
 	Paths          []string
 	TranscriptPath string
+	// CopilotSessionID names the Copilot CLI session whose events log can
+	// name the model, because Copilot hook input carries none.
+	CopilotSessionID string
 }
 
 // FallbackModel marks AI attribution without a known model.
@@ -73,7 +76,21 @@ func parsePortablePreset(name string, explicit model.Author, data []byte) (Event
 	if !ok || !slices.Contains(portableAgents, agent) {
 		return Event{}, false, fmt.Errorf("unknown preset %q", name)
 	}
-	return parsePortableHook(agent, explicit, data)
+	event, handled, err := parsePortableHook(agent, explicit, data)
+	if err == nil && handled && runsInCopilotCLI(agent) {
+		event = withCopilotSession(event, event.Session)
+	}
+	return event, handled, err
+}
+
+// runsInCopilotCLI reports whether Copilot CLI runs a portable agent's hook
+// file: it reads its own hooks and the legacy VS Code hooks in .github/hooks/.
+func runsInCopilotCLI(agent string) bool {
+	switch agent {
+	case "copilot", "vscode":
+		return true
+	}
+	return false
 }
 
 var portableAgents = []string{
