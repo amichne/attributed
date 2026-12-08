@@ -395,7 +395,7 @@ func runStatus(env *Env, command *command, args []string) (int, error) {
 	}
 	if legacy, err := hooks.LegacyVSCodeHooks(repo.Root); err == nil && legacy != "" {
 		result.Warnings = append(result.Warnings, fmt.Sprintf(
-			"Copilot also runs the legacy hooks in %s, which can block its edits with older git-attributed releases; run git attributed install-hooks --agent copilot to remove them", legacy))
+			"Copilot also runs the legacy hooks in %s, which can block its edits with older git-attributed releases; run git attributed setup --project --agent copilot to remove them", legacy))
 	}
 	if jsonOutput {
 		if err := writeJSON(env, result); err != nil {
@@ -417,113 +417,6 @@ func runStatus(env *Env, command *command, args []string) (int, error) {
 	}
 	writeWarnings(env, result.Warnings)
 	return ExitSuccess, nil
-}
-
-// runInstallHooks merges managed agent and Git hooks.
-func runInstallHooks(env *Env, command *command, args []string) (int, error) {
-	options, err := parseHookOptions(command, args)
-	if err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			fmt.Fprintln(env.Stdout, command.usage)
-			return ExitSuccess, nil
-		}
-		return commandUsageError(env, command, err)
-	}
-	dir, err := env.workingDir()
-	if err != nil {
-		return operationalError(env, command.name, err)
-	}
-	result, err := hooks.Install(dir, options)
-	if err != nil {
-		return operationalError(env, command.name, err)
-	}
-	writeInstallResult(env, options, result)
-	return ExitSuccess, nil
-}
-
-// writeInstallResult reports the files an install changed.
-func writeInstallResult(env *Env, options hooks.Options, result hooks.Result) {
-	for _, path := range result.Changed {
-		fmt.Fprintf(env.Stdout, "updated %s\n", path)
-	}
-	if len(result.Changed) == 0 && !result.ConfigChanged {
-		fmt.Fprintln(env.Stdout, "hooks already installed")
-	}
-	if result.ConfigChanged {
-		fmt.Fprintln(env.Stdout, "updated global git config init.templateDir")
-	}
-	if options.Git && !options.LocalNotes {
-		fmt.Fprintln(env.Stdout, "attribution notes will be pushed automatically")
-	}
-}
-
-// runUninstall removes managed hooks.
-func runUninstall(env *Env, command *command, args []string) (int, error) {
-	options, err := parseHookOptions(command, args)
-	if err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			fmt.Fprintln(env.Stdout, command.usage)
-			return ExitSuccess, nil
-		}
-		return commandUsageError(env, command, err)
-	}
-	dir, err := env.workingDir()
-	if err != nil {
-		return operationalError(env, command.name, err)
-	}
-	result, err := hooks.Uninstall(dir, options)
-	if err != nil {
-		return operationalError(env, command.name, err)
-	}
-	for _, path := range result.Changed {
-		fmt.Fprintf(env.Stdout, "updated %s\n", path)
-	}
-	if len(result.Changed) == 0 && !result.ConfigChanged {
-		fmt.Fprintln(env.Stdout, "no managed hooks found")
-	}
-	if result.ConfigChanged {
-		fmt.Fprintln(env.Stdout, "removed global git config init.templateDir")
-	}
-	return ExitSuccess, nil
-}
-
-func parseHookOptions(command *command, args []string) (hooks.Options, error) {
-	flags := flag.NewFlagSet(command.name, flag.ContinueOnError)
-	flags.SetOutput(new(strings.Builder))
-	agent := flags.String("agent", "claude,droid", "claude, droid, codex, copilot, devin, a comma-separated list, all, or none")
-	gitHook := flags.Bool("git", false, "manage Git attribution hooks")
-	localNotes := flags.Bool("local-notes", false, "disable automatic attribution note sharing")
-	user := flags.Bool("user", false, "use user agent configuration")
-	project := flags.Bool("project", false, "use project agent configuration")
-	template := flags.Bool("template", false, "manage Git hooks in the git-attributed Git template directory")
-	if err := flags.Parse(args); err != nil {
-		return hooks.Options{}, err
-	}
-	if flags.NArg() != 0 {
-		return hooks.Options{}, errors.New("unexpected positional argument")
-	}
-	if *user && *project {
-		return hooks.Options{}, errors.New("--user and --project are mutually exclusive")
-	}
-	if !*user && !*project {
-		*project = true
-	}
-	if _, err := hooks.SelectAgents(*agent); err != nil {
-		return hooks.Options{}, err
-	}
-	if *agent == "none" && !*gitHook {
-		return hooks.Options{}, errors.New("select an agent or --git")
-	}
-	if *localNotes && !*gitHook {
-		return hooks.Options{}, errors.New("--local-notes requires --git")
-	}
-	if *template && !*gitHook {
-		return hooks.Options{}, errors.New("--template requires --git")
-	}
-	if *template && *agent != "none" && !*user {
-		return hooks.Options{}, errors.New("--template requires --agent none for project scope")
-	}
-	return hooks.Options{Agent: *agent, Git: *gitHook, User: *user, LocalNotes: *localNotes, Template: *template}, nil
 }
 
 func parseJSONFlag(args []string) (bool, []string, error) {

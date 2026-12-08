@@ -158,11 +158,11 @@ func TestStatusWarnsAboutTheLegacyVSCodeHookFile(t *testing.T) {
 		`{"hooks":{"PreToolUse":[{"type":"command","command":"command -v git-attributed >/dev/null 2>&1 || exit 0; git-attributed checkpoint portable-vscode --type human --hook-input stdin # git-attributed-hook:vscode-pre-edit"}]}}`)
 	now := time.Date(2026, 11, 27, 12, 0, 0, 0, time.UTC)
 	code, _, stderr, err := appRun(root, now, nil, "status")
-	if code != ExitSuccess || err != nil || !strings.Contains(stderr, "install-hooks --agent copilot") {
+	if code != ExitSuccess || err != nil || !strings.Contains(stderr, "setup --project --agent copilot") {
 		t.Fatalf("status = %d, %q, %v; want the legacy VS Code warning", code, stderr, err)
 	}
-	if code, _, _, err := appRun(root, now, nil, "install-hooks", "--agent", "copilot"); code != ExitSuccess || err != nil {
-		t.Fatalf("install-hooks --agent copilot = %d, %v", code, err)
+	if code, _, _, err := appRun(root, now, nil, "install-hooks", "--project", "--agent", "copilot"); code != ExitSuccess || err != nil {
+		t.Fatalf("install-hooks --project --agent copilot = %d, %v", code, err)
 	}
 	code, _, stderr, err = appRun(root, now, nil, "status")
 	if code != ExitSuccess || err != nil || strings.Contains(stderr, "git-attributed-vscode.json") {
@@ -174,7 +174,7 @@ func TestInstallHooksRejectsUnknownAgents(t *testing.T) {
 	t.Parallel()
 	root := appRepo(t)
 	now := time.Date(2026, 11, 27, 12, 0, 0, 0, time.UTC)
-	code, _, _, err := appRun(root, now, nil, "install-hooks", "--agent", "claude,cursor")
+	code, _, _, err := appRun(root, now, nil, "install-hooks", "--project", "--agent", "claude,cursor")
 	if code == ExitSuccess || err == nil || !strings.Contains(err.Error(), `unsupported agent "cursor"`) {
 		t.Fatalf("install-hooks --agent claude,cursor = %d, %v", code, err)
 	}

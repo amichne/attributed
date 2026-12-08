@@ -7,7 +7,7 @@
     "marketplace/git-attributed/README.md": "b86999f667fd14d353e271b98c7687873a9f490bf7419e7a04f7bcdc6aac9c70",
     "marketplace/git-attributed/commands/git-attributed-setup.md": "67ce14e0f0527ca333e31f80d497d872f95b5f43448f14e44acbb8a661a1b3ce",
     "marketplace/git-attributed/skills/git-attributed/SKILL.md": "3c4a32e4101bd9ea7b596d4416473c1ba25966e3859120b566e46aa7622f6ba8",
-    "marketplace/harness/README.md": "7efc92dda59345c2b390e4669f595faa1fe3216fc76b9d760da33ba1b72afbff",
+    "marketplace/harness/README.md": "e4e93492b68497b0acf77f96710ccf5cd060ead951b84b68adfd17d71f17bcc7",
     "marketplace/harness/codex/git-attributed-setup.md": "1e215a8ff3f468e3aff69efc1b9b31bab0331d84042e06791d82b2037602243f",
     "marketplace/harness/copilot/git-attributed-setup.prompt.md": "fac1653ac857f6243c38519eaeb6b974b5a841256313e87cf13bef17f4ff4b6d",
     "marketplace/harness/cursor/git-attributed-setup.md": "37d4dede0ca38075debe3605ff34c9639987e7a6860c689cdfd507cfc0e6d63c",
@@ -22,6 +22,6 @@
     "marketplace/harness/windsurf/hooks.json": "dc91a753c371f0c38abf5e6b937976780122a13b84a59b6cca071b0c40ece967"
   },
   "pkl": "0.33.0",
-  "sourceSha": "62a711d95f8dc3de2f54b6512a9e77843f2c809b79e2220202285e1bd4bbdc17",
+  "sourceSha": "5e563ce693c6bdacb39bce8ae3eaab451c4e169fabc524e6c91d67f29aa053ae",
   "version": 1
 }

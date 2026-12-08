@@ -66,7 +66,7 @@ done
 
 step "hooks record the stable bin/ link"
 git init --quiet "$WORK/repo"
-(cd "$WORK/repo" && PATH="$(dirname "$LINK"):$PATH" git attributed install-hooks --agent none --git --local-notes >/dev/null) ||
+(cd "$WORK/repo" && PATH="$(dirname "$LINK"):$PATH" git attributed install-hooks --project --agent none --local-notes >/dev/null) ||
   fail "install-hooks"
 grep -q "'$LINK'" "$WORK/repo/.git/hooks/post-commit" || fail "post-commit does not use $LINK"
 

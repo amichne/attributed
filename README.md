@@ -45,13 +45,11 @@ Or, with Go 1.24 or later: `go install github.com/amichne/attributed/cmd/git-att
 
 ## Quick start
 
-In a repository:
-
 ```bash
 git attributed setup
 ```
 
-Setup selects every agent and the Git hooks, lets you adjust the selection, and confirms before writing. In CI or with `--yes` it installs without prompting. Then work with your agent, commit, and run `git attributed blame <file>`.
+Setup installs hooks for every supported agent and the Git hooks for your user, with no prompts. New clones pick up the Git hooks through Git's template directory, and the repository you run it in gets them at once. `--project` writes the hooks into the repository instead, to share with your team. Then work with your agent, commit, and run `git attributed blame <file>`.
 
 Notes are pushed with your commits. Add `--local-notes` to keep them on your machine.
 

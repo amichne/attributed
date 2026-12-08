@@ -42,12 +42,6 @@ type Env struct {
 	Stderr io.Writer
 	Dir    string
 	Now    func() time.Time
-	// Interactive reports that stdin and stderr are a terminal, so setup
-	// may prompt.
-	Interactive bool
-	// Terminal switches stdin to raw input for setup's selector. When it
-	// is nil, setup asks line by line.
-	Terminal RawTerminal
 }
 
 // command is a single git-attributed subcommand.
@@ -165,37 +159,21 @@ func commands() []*command {
 		},
 		{
 			name:  "setup",
-			short: "choose and install agent and Git hooks",
-			usage: "Usage: git-attributed setup [--agent AGENTS] [--git=false] [--local-notes] [--user|--project] [--yes]\n\n" +
-				"Install agent and Git hooks. Every agent and Git start selected; setup\n" +
-				"does not look at your system to guess which agents you use.\n" +
-				"On a terminal, setup shows the selection to change, asks for the\n" +
-				"agent scope and note sharing, and confirms before writing; the flags\n" +
-				"set what starts selected. With --yes, or when stdin or stderr is not\n" +
-				"a terminal, setup installs the flags' selection without prompts.\n" +
-				"AGENTS takes the same values as install-hooks; the default is all.",
-			run: runSetup,
+			short: "install agent and Git hooks for your user",
+			usage: hookCommandUsage,
+			run:   runSetup,
 		},
 		{
 			name:  "install-hooks",
-			short: "install agent and Git hooks",
-			usage: "Usage: git-attributed install-hooks [--agent AGENTS] [--git] [--local-notes] [--user|--project] [--template]\n\n" +
-				"Merge managed hooks without replacing existing configuration.\n" +
-				"AGENTS is claude, droid, codex, copilot, or devin, a comma-separated\n" +
-				"list of them, all, or none. The default is claude,droid.\n" +
-				"Git hooks push attribution notes, and fetch the notes of pulled commits,\n" +
-				"unless --local-notes is set.\n" +
-				"--template manages Git hooks in the git-attributed Git template\n" +
-				"directory, so every new git init and git clone is attributed.",
-			run: runInstallHooks,
+			short: "same as setup",
+			usage: hookCommandUsage,
+			run:   runSetup,
 		},
 		{
 			name:  "uninstall",
 			short: "remove managed hooks",
-			usage: "Usage: git-attributed uninstall [--agent AGENTS] [--git] [--user|--project] [--template]\n\n" +
-				"Remove only configuration managed by git-attributed. AGENTS takes the\n" +
-				"same values as install-hooks; the default is claude,droid.",
-			run: runUninstall,
+			usage: uninstallUsage,
+			run:   runUninstall,
 		},
 		{
 			name:  "license",
