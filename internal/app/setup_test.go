@@ -24,8 +24,8 @@ func commandRun(root string, args ...string) (int, string, string, error) {
 }
 
 // isolateUser points every user-level location setup writes, the agent
-// configurations, the Git template, and the global Git config, at a fresh
-// home directory. It returns the home and the XDG config directory.
+// configurations, the Git template, the hook ledger, and the global Git
+// config, at a fresh home directory. It returns the home and the XDG config directory.
 func isolateUser(t *testing.T) (string, string) {
 	t.Helper()
 	home := t.TempDir()
@@ -38,6 +38,7 @@ func isolateUser(t *testing.T) (string, string) {
 	}
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", xdg)
+	t.Setenv("XDG_STATE_HOME", filepath.Join(home, ".local", "state"))
 	t.Setenv("CODEX_HOME", "")
 	t.Setenv("COPILOT_HOME", "")
 	// t.Setenv restores the variable afterward; unset, Git falls back to
@@ -144,6 +145,10 @@ func TestUninstallRemovesWhatSetupInstalled(t *testing.T) {
 	code, stdout, _, err = commandRun(root, "uninstall")
 	if code != ExitSuccess || err != nil || stdout != "no managed hooks found\n" {
 		t.Fatalf("uninstall rerun = %d, %q, %v", code, stdout, err)
+	}
+	// Uninstall forgets what it removed.
+	if hooks := listHooks(t, root); len(hooks) != 0 {
+		t.Fatalf("ledger after uninstall = %v, want empty", hooks)
 	}
 }
 

@@ -96,11 +96,23 @@ func Uninstall(dir string, options Options) (Result, error) {
 	return change(dir, options, false)
 }
 
+// change applies the operation, then records it in the hook ledger, so
+// every install and uninstall keeps the ledger true.
 func change(dir string, options Options, install bool) (Result, error) {
+	var result Result
+	var err error
 	if options.Template {
-		return changeTemplateLocked(dir, options, install)
+		result, err = changeTemplateLocked(dir, options, install)
+	} else {
+		result, err = changeUnlocked(dir, options, install)
 	}
-	return changeUnlocked(dir, options, install)
+	if err != nil {
+		return Result{}, err
+	}
+	if err := updateLedger(dir, options, install); err != nil {
+		return Result{}, fmt.Errorf("hooks changed, but the hook ledger was not updated; run the command again: %w", err)
+	}
+	return result, nil
 }
 
 func changeTemplateLocked(dir string, options Options, install bool) (result Result, err error) {

@@ -61,44 +61,62 @@ func agentConfigFile(root, agent string, user bool) (agentFile, error) {
 		}
 		base = home
 	}
-	var file agentFile
+	var path string
 	switch agent {
 	case "droid":
-		file = agentFile{path: filepath.Join(base, ".factory", "hooks.json")}
+		path = filepath.Join(base, ".factory", "hooks.json")
 	case "claude":
-		file = agentFile{path: filepath.Join(base, ".claude", "settings.json"), nested: true}
+		path = filepath.Join(base, ".claude", "settings.json")
 	case "codex":
 		if user {
 			base = homeOverride(base, "CODEX_HOME", ".codex")
 		} else {
 			base = filepath.Join(base, ".codex")
 		}
-		file = agentFile{path: filepath.Join(base, "hooks.json"), nested: true}
+		path = filepath.Join(base, "hooks.json")
 	case "copilot":
 		if user {
 			base = filepath.Join(homeOverride(base, "COPILOT_HOME", ".copilot"), "hooks")
 		} else {
 			base = filepath.Join(base, ".github", "hooks")
 		}
-		file = agentFile{path: filepath.Join(base, "git-attributed.json"), nested: true, copilot: true, owned: true}
+		path = filepath.Join(base, "git-attributed.json")
 	case "devin":
 		if user {
 			config := filepath.Join(base, ".config")
 			if xdg := os.Getenv("XDG_CONFIG_HOME"); filepath.IsAbs(xdg) {
 				config = xdg
 			}
-			file = agentFile{path: filepath.Join(config, "devin", "config.json"), nested: true}
+			path = filepath.Join(config, "devin", "config.json")
 			base = config
 		} else {
-			file = agentFile{path: filepath.Join(base, ".devin", "hooks.v1.json")}
+			path = filepath.Join(base, ".devin", "hooks.v1.json")
 		}
 	default:
 		return agentFile{}, fmt.Errorf("unsupported agent %q", agent)
 	}
-	if err := rejectSymlinkPath(base, filepath.Dir(file.path)); err != nil {
+	if err := rejectSymlinkPath(base, filepath.Dir(path)); err != nil {
 		return agentFile{}, err
 	}
-	return file, nil
+	return agentFileAt(path, agent, user)
+}
+
+// agentFileAt describes the hook file at path in the format agent reads
+// at the given scope.
+func agentFileAt(path, agent string, user bool) (agentFile, error) {
+	switch agent {
+	case "droid":
+		return agentFile{path: path}, nil
+	case "claude", "codex":
+		return agentFile{path: path, nested: true}, nil
+	case "copilot":
+		return agentFile{path: path, nested: true, copilot: true, owned: true}, nil
+	case "devin":
+		// Devin's user config.json nests hooks; its project hooks.v1.json
+		// holds the events at the top level.
+		return agentFile{path: path, nested: user}, nil
+	}
+	return agentFile{}, fmt.Errorf("unsupported agent %q", agent)
 }
 
 // homeOverride returns the directory an agent's *_HOME variable names, or

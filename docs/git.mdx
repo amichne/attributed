@@ -75,10 +75,10 @@ git push origin refs/notes/attributed
 git fetch origin refs/notes/attributed:refs/notes/attributed
 ```
 
-Remove Attributed. The first command removes only its hook blocks and agent entries. The rest delete its data:
+Remove Attributed. The first command removes its hook blocks and agent entries from every place [the ledger](/setup#see-and-remove-every-hook) lists. The rest delete one repository's data:
 
 ```bash
-git attributed uninstall --agent all --git
+git attributed uninstall --everywhere
 git update-ref -d refs/notes/attributed
 git update-ref -d refs/worktree/attributed/checkpoints
 rm -rf "$(git rev-parse --git-dir)/attributed"

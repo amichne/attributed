@@ -53,6 +53,8 @@ Setup installs hooks for every supported agent and the Git hooks for your user, 
 
 Notes are pushed with your commits. Add `--local-notes` to keep them on your machine.
 
+`git attributed hooks` lists every hook Attributed installed on the machine, in every repository, and `git attributed uninstall --everywhere` removes them all.
+
 ## Merges on GitHub, with nothing installed on GitHub
 
 GitHub runs no hooks when it squashes, rebases, or merges a pull request, so the commits it creates have no note. Comparable tools fix that on the server: [Git AI](https://usegitai.com/docs/cli/ci-workflows) and [Agent Blame](https://mesa.dev/blog/agentblame-deep-dive) each add a GitHub Actions workflow to every repository, which runs on merge and pushes rewritten notes, and Git AI's needs `contents: write`.

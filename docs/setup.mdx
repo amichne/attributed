@@ -80,6 +80,32 @@ git attributed setup --agent claude,codex --local-notes
 
 `git attributed install-hooks` is the same command. `git attributed uninstall` takes the same flags and removes only what setup added.
 
+## See and remove every hook
+
+Attributed records every place it installs hooks in a ledger, `~/.local/state/git-attributed/hooks.json`, or under `$XDG_STATE_HOME` when that is set. Setup and uninstall keep it current. A repository that `git init` or `git clone` created from the template joins the ledger the first time one of its Git hooks runs, at the end of a clone or on its first commit.
+
+List every hook on this machine, from any directory:
+
+```bash
+git attributed hooks
+```
+
+| State | Meaning |
+| --- | --- |
+| `installed` | In the ledger, and the hooks are in place |
+| `missing` | In the ledger, but gone, for example because the repository was deleted |
+| `untracked` | Found where setup installs, but not in the ledger. Hooks installed before the ledger existed show this until setup runs again or one of the repository's Git hooks runs |
+
+`--json` prints the same list for scripts.
+
+Remove every hook the list shows, in every repository, for every agent, and the Git template with its `init.templateDir`:
+
+```bash
+git attributed uninstall --everywhere
+```
+
+A hook that cannot be removed is reported and stays in the ledger. The rest are removed anyway. `--everywhere` takes no other flag.
+
 ## Agent requirements
 
 | Agent | `--agent` | Project hook file | Before the hooks run |
