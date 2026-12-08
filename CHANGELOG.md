@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.0](https://github.com/amichne/attributed/compare/v0.7.0...v0.8.0) (2026-12-08)
+
+
+### Features
+
+* keep a ledger of every installed hook, with one view and one removal ([#57](https://github.com/amichne/attributed/issues/57)) ([2eefe96](https://github.com/amichne/attributed/commit/2eefe9643545870b4ed8c5bc86e595840531737d))
+
 ## [0.7.0](https://github.com/amichne/attributed/compare/v0.6.2...v0.7.0) (2026-12-08)
 
 
