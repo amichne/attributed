@@ -176,6 +176,12 @@ func commands() []*command {
 			run:   runUninstall,
 		},
 		{
+			name:  "hooks",
+			short: "list every hook installed on this machine",
+			usage: hooksUsage,
+			run:   runHooks,
+		},
+		{
 			name:  "license",
 			short: "show the license notices for this binary",
 			usage: "Usage: git-attributed license\n\n" +

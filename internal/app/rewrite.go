@@ -8,6 +8,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/amichne/attributed/internal/hooks"
 	"github.com/amichne/attributed/internal/provenance"
 	"github.com/amichne/attributed/internal/rewrite"
 )
@@ -65,6 +66,13 @@ func runRewrite(env *Env, command *command, args []string) (int, error) {
 			return ExitSuccess, nil
 		}
 		return operationalError(env, command.name, err)
+	}
+	if *mode == "post-checkout" || *mode == "post-merge" {
+		// git clone runs post-checkout, and the first commit in a new
+		// repository runs post-commit, which runs post-merge mode. Either
+		// makes a repository the template gave hooks known to the ledger.
+		// A ledger failure never stops a Git hook.
+		_ = hooks.RegisterRepository(repo)
 	}
 	switch *mode {
 	case "post-rewrite":

@@ -3,6 +3,7 @@ package hooks
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -36,7 +37,23 @@ func TestMain(m *testing.M) {
 		status, _ := strconv.Atoi(os.Getenv("ATTRIBUTED_TEST_HOOK_EXIT"))
 		os.Exit(status)
 	}
-	os.Exit(m.Run())
+	os.Exit(runIsolated(m))
+}
+
+// runIsolated runs the tests with a hook ledger of their own, so no test
+// records hooks in the developer's ledger.
+func runIsolated(m *testing.M) int {
+	state, err := os.MkdirTemp("", "git-attributed-ledger-")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	defer os.RemoveAll(state)
+	if err := os.Setenv("XDG_STATE_HOME", state); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	return m.Run()
 }
 
 // templateEnv isolates the user-level Git configuration and the managed

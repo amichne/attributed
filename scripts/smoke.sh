@@ -43,10 +43,12 @@ WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT HUP INT TERM
 BIN="$(cd "$(dirname "$ATTRIBUTED_BIN")" && pwd)/$(basename "$ATTRIBUTED_BIN")"
 
-# Setup writes user-level agent hooks, the Git template, and the global Git
-# config, so every user location points into the throwaway directory.
+# Setup writes user-level agent hooks, the Git template, the hook ledger,
+# and the global Git config, so every user location points into the
+# throwaway directory.
 export HOME="$WORK/home"
 export XDG_CONFIG_HOME="$HOME/.config"
+export XDG_STATE_HOME="$HOME/.local/state"
 unset CODEX_HOME COPILOT_HOME GIT_CONFIG_GLOBAL
 mkdir -p "$XDG_CONFIG_HOME/git"
 : >"$XDG_CONFIG_HOME/git/config"
@@ -75,6 +77,33 @@ require "setup rerun" "$(cd "$SETUP" && "$BIN" setup --yes </dev/null)" "hooks a
 (cd "$SETUP" && "$BIN" uninstall </dev/null >/dev/null) || fail "uninstall user hooks"
 ! git config --global init.templateDir >/dev/null || fail "uninstall left init.templateDir"
 [[ ! -f "$SETUP/.git/hooks/post-commit" ]] || fail "uninstall left repository hooks"
+
+step "the hook ledger lists every install, and one command removes them all"
+(cd "$SETUP" && "$BIN" setup </dev/null >/dev/null) || fail "setup again"
+LEDGER_PROJECT="$WORK/ledger-project"
+git init -q -b main "$LEDGER_PROJECT" || fail "git init ledger project"
+(cd "$LEDGER_PROJECT" && "$BIN" setup --project --agent claude </dev/null >/dev/null) || fail "setup --project for the ledger"
+FROM_TEMPLATE="$WORK/from-template"
+git init -q -b main "$FROM_TEMPLATE" || fail "git init from the template"
+# The first commit runs the template's hooks, which record the repository.
+git -C "$FROM_TEMPLATE" -c user.name=Smoke -c user.email=smoke@example.invalid \
+  commit -q --allow-empty -m first || fail "first commit from the template"
+HOOKS="$(cd "$WORK" && "$BIN" hooks)" || fail "hooks"
+# Repository paths are listed resolved, and the temporary directory can
+# sit behind a symlink, so match their last component.
+for line in "claude hooks, user " "claude hooks, project " "Git template " \
+  "Git hooks .*/setup$" "Git hooks .*/from-template$" "Git hooks .*/ledger-project$"; do
+  grep -Eq "^installed +$line" <<<"$HOOKS" || fail "hooks does not list $line: $HOOKS"
+done
+(cd "$WORK" && "$BIN" uninstall --everywhere </dev/null >/dev/null) || fail "uninstall --everywhere"
+require "hooks after uninstall --everywhere" "$(cd "$WORK" && "$BIN" hooks)" "no hooks installed"
+! git config --global init.templateDir >/dev/null || fail "uninstall --everywhere left init.templateDir"
+for hook in "$SETUP/.git/hooks/post-commit" "$FROM_TEMPLATE/.git/hooks/post-commit" \
+  "$LEDGER_PROJECT/.git/hooks/post-commit" "$HOME/.copilot/hooks/git-attributed.json"; do
+  [[ ! -f "$hook" ]] || fail "uninstall --everywhere left $hook"
+done
+! grep -q "managed-by git-attributed" "$LEDGER_PROJECT/.claude/settings.json" 2>/dev/null ||
+  fail "uninstall --everywhere left project agent hooks"
 
 step "setup --project installs every hook into the repository"
 PROJECT="$WORK/project"

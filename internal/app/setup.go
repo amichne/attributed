@@ -24,9 +24,12 @@ const hookCommandUsage = "Usage: git-attributed setup [--agent AGENTS] [--git=fa
 	"--local-notes keeps notes local: no pre-push hook and no notes fetch.\n" +
 	"install-hooks is the same command."
 
-const uninstallUsage = "Usage: git-attributed uninstall [--agent AGENTS] [--git=false] [--project]\n\n" +
+const uninstallUsage = "Usage: git-attributed uninstall [--agent AGENTS] [--git=false] [--project]\n" +
+	"       git-attributed uninstall --everywhere\n\n" +
 	"Remove only configuration managed by git-attributed, from the places\n" +
-	"setup writes with the same flags."
+	"setup writes with the same flags.\n" +
+	"--everywhere removes every hook git attributed hooks lists, in every\n" +
+	"repository, for every agent, and the Git template, and takes no other flag."
 
 // hookScope is where setup writes hooks.
 type hookScope int
@@ -81,7 +84,31 @@ func runSetup(env *Env, command *command, args []string) (int, error) {
 }
 
 func runUninstall(env *Env, command *command, args []string) (int, error) {
+	everywhere, err := parseEverywhere(args)
+	if err != nil {
+		return commandUsageError(env, command, err)
+	}
+	if everywhere {
+		return runUninstallEverywhere(env, command)
+	}
 	return runHookPlan(env, command, args, hooks.Uninstall, writeUninstallResult)
+}
+
+// parseEverywhere reports whether args ask uninstall to remove every hook
+// in the ledger. --everywhere replaces every other selection, so it must
+// stand alone.
+func parseEverywhere(args []string) (bool, error) {
+	everywhere := false
+	for _, arg := range args {
+		switch arg {
+		case "--everywhere", "-everywhere", "--everywhere=true", "-everywhere=true":
+			everywhere = true
+		}
+	}
+	if everywhere && len(args) != 1 {
+		return false, errors.New("--everywhere takes no other flags or arguments")
+	}
+	return everywhere, nil
 }
 
 func runHookPlan(
