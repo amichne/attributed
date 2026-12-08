@@ -1693,6 +1693,21 @@ type outputSink interface {
 // runOutput runs one Git command with its standard output going to stdout.
 // A timeout or refused output is reported instead of the exit status,
 // because the kill or the broken pipe it causes can decide that status.
+// pipeDrainDelay bounds how long a stopped command may hold its output
+// pipes open through a surviving child before Wait gives up on them.
+const pipeDrainDelay = 2 * time.Second
+
+// command returns a Git command that ctx stops. Every Git child runs
+// detached from the terminal, and Wait returns within pipeDrainDelay of
+// ctx ending even when a child of Git still holds its output pipes.
+func (repo *Repo) command(ctx context.Context, args ...string) *exec.Cmd {
+	command := exec.CommandContext(ctx, repo.gitBin, args...)
+	command.Dir = repo.Root
+	detach(command)
+	command.WaitDelay = pipeDrainDelay
+	return command
+}
+
 func (repo *Repo) runOutput(
 	operation string,
 	stdin io.Reader,
@@ -1701,8 +1716,7 @@ func (repo *Repo) runOutput(
 ) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), commandTimeout)
 	defer cancel()
-	command := exec.CommandContext(ctx, repo.gitBin, args...)
-	command.Dir = repo.Root
+	command := repo.command(ctx, args...)
 	command.Env = repo.commandEnvironment()
 	command.Stdin = stdin
 	stderr := limitedBuffer{limit: maxOutputBytes}

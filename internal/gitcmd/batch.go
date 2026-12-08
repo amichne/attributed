@@ -88,8 +88,7 @@ func (repo *Repo) readBatched(operation, oid string, limit int) ([]byte, bool, e
 
 func (repo *Repo) startObjectBatch() (*objectBatch, error) {
 	ctx, cancel := context.WithCancel(context.Background())
-	command := exec.CommandContext(ctx, repo.gitBin, catFile, "--batch")
-	command.Dir = repo.Root
+	command := repo.command(ctx, catFile, "--batch")
 	command.Env = repo.commandEnvironment()
 	var stdout io.ReadCloser
 	stdin, err := command.StdinPipe()
@@ -133,8 +132,7 @@ func (repo *Repo) StreamNoteBlobs(oids []string, visit func(oid string, data []b
 	timeout := commandTimeout * time.Duration(1+len(oids)/10_000)
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	command := exec.CommandContext(ctx, repo.gitBin, catFile, "--batch")
-	command.Dir = repo.Root
+	command := repo.command(ctx, catFile, "--batch")
 	command.Env = repo.commandEnvironment()
 	command.Stdin = strings.NewReader(strings.Join(oids, "\n") + "\n")
 	pipe, err := command.StdoutPipe()
