@@ -135,44 +135,6 @@ func TestHookCommands(t *testing.T) {
 	}
 }
 
-func TestTemplateHookCommands(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	xdg := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", xdg)
-	if err := os.MkdirAll(filepath.Join(xdg, "git"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(xdg, "git", "config"), nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	root := t.TempDir()
-	install := []string{"install-hooks", "--agent", "none", "--git", "--template", "--local-notes"}
-	uninstall := []string{"uninstall", "--agent", "none", "--git", "--template"}
-
-	stdout := runTemplateCommand(t, root, install...)
-	if !strings.Contains(stdout, "updated global git config init.templateDir") {
-		t.Fatalf("template install status = %q, want the config update line", stdout)
-	}
-	if strings.Contains(stdout, "hooks already installed") {
-		t.Fatalf("template install status = %q, config change must suppress the no-op line", stdout)
-	}
-	stdout = runTemplateCommand(t, root, install...)
-	if stdout != "hooks already installed\n" {
-		t.Fatalf("template reinstall status = %q, want only the no-op line", stdout)
-	}
-	stdout = runTemplateCommand(t, root, uninstall...)
-	if !strings.Contains(stdout, "removed global git config init.templateDir") {
-		t.Fatalf("template uninstall status = %q, want the config removal line", stdout)
-	}
-	if strings.Contains(stdout, "no managed hooks found") {
-		t.Fatalf("template uninstall status = %q, config change must suppress the no-op line", stdout)
-	}
-	stdout = runTemplateCommand(t, root, uninstall...)
-	if stdout != "no managed hooks found\n" {
-		t.Fatalf("template re-uninstall status = %q, want only the no-op line", stdout)
-	}
-}
-
 func TestProductCommandUsageAndFailures(t *testing.T) {
 	t.Parallel()
 	root := appRepo(t)
@@ -193,13 +155,9 @@ func TestProductCommandUsageAndFailures(t *testing.T) {
 		{"blame missing file", "", []string{"blame"}, ExitUsage},
 		{"blame unknown flag", "", []string{"blame", "--bad", "file"}, ExitUsage},
 		{"status argument", "", []string{"status", "extra"}, ExitUsage},
-		{"local notes without git", "", []string{"install-hooks", "--agent", "droid", "--local-notes"}, ExitUsage},
+		{"local notes without git", "", []string{"install-hooks", "--agent", "droid", "--git=false", "--local-notes"}, ExitUsage},
 		{"install conflicting scope", "", []string{"install-hooks", "--user", "--project"}, ExitUsage},
 		{"install unknown agent", "", []string{"install-hooks", "--agent", "other"}, ExitUsage},
-		{"template without git", "", []string{"install-hooks", "--agent", "none", "--template"}, ExitUsage},
-		{"template with project agents", "", []string{"install-hooks", "--git", "--template"}, ExitUsage},
-		{"uninstall template without git", "", []string{"uninstall", "--agent", "none", "--template"}, ExitUsage},
-		{"uninstall template with project agents", "", []string{"uninstall", "--git", "--template"}, ExitUsage},
 	}
 	for _, test := range tests {
 		test := test
@@ -478,15 +436,6 @@ func appRepoWithCommittedFile(t *testing.T, path, content string) (string, *gitc
 
 // runTemplateCommand asserts one successful template-scope hook command and
 // returns its stdout.
-func runTemplateCommand(t *testing.T, root string, args ...string) string {
-	t.Helper()
-	code, stdout, stderr, err := appRun(root, time.Time{}, nil, args...)
-	if code != ExitSuccess || err != nil || stderr != "" {
-		t.Fatalf("Run(%v) = %d, %q, %q, %v", args, code, stdout, stderr, err)
-	}
-	return stdout
-}
-
 // runCheckpointBlameFlow records a human and an AI checkpoint for the preset
 // with the two payloads, commits, annotates, and returns the blame text.
 func runCheckpointBlameFlow(t *testing.T, root string, now time.Time, preset, humanPayload, aiPayload string) string {

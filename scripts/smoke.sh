@@ -43,18 +43,47 @@ WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT HUP INT TERM
 BIN="$(cd "$(dirname "$ATTRIBUTED_BIN")" && pwd)/$(basename "$ATTRIBUTED_BIN")"
 
+# Setup writes user-level agent hooks, the Git template, and the global Git
+# config, so every user location points into the throwaway directory.
+export HOME="$WORK/home"
+export XDG_CONFIG_HOME="$HOME/.config"
+unset CODEX_HOME COPILOT_HOME GIT_CONFIG_GLOBAL
+mkdir -p "$XDG_CONFIG_HOME/git"
+: >"$XDG_CONFIG_HOME/git/config"
+
 step "version"
 require "version" "$("$BIN" version)" "git-attributed"
 
-step "setup without a terminal installs every agent and Git hook"
+step "setup installs every agent and Git hook for the user"
 SETUP="$WORK/setup"
 git init -q -b main "$SETUP" || fail "git init setup"
 (cd "$SETUP" && "$BIN" setup </dev/null >/dev/null) || fail "setup"
 for hook in .claude/settings.json .factory/hooks.json .codex/hooks.json \
-  .github/hooks/git-attributed.json .devin/hooks.v1.json .git/hooks/post-commit .git/hooks/pre-push; do
+  .copilot/hooks/git-attributed.json .config/devin/config.json; do
+  [[ -f "$HOME/$hook" ]] || fail "setup missing ~/$hook"
+done
+for hook in .git/hooks/post-commit .git/hooks/pre-push; do
   [[ -f "$SETUP/$hook" ]] || fail "setup missing $hook"
 done
+[[ ! -e "$SETUP/.claude" ]] || fail "setup wrote project agent hooks"
+TEMPLATE="$(git config --global init.templateDir)" || fail "setup left init.templateDir unset"
+[[ -f "$TEMPLATE/hooks/post-commit" ]] || fail "template missing post-commit"
+CLONED="$WORK/cloned"
+git init -q -b main "$CLONED" || fail "git init after setup"
+[[ -f "$CLONED/.git/hooks/post-commit" ]] || fail "new repository missing template hooks"
 require "setup rerun" "$(cd "$SETUP" && "$BIN" setup --yes </dev/null)" "hooks already installed"
+(cd "$SETUP" && "$BIN" uninstall </dev/null >/dev/null) || fail "uninstall user hooks"
+! git config --global init.templateDir >/dev/null || fail "uninstall left init.templateDir"
+[[ ! -f "$SETUP/.git/hooks/post-commit" ]] || fail "uninstall left repository hooks"
+
+step "setup --project installs every hook into the repository"
+PROJECT="$WORK/project"
+git init -q -b main "$PROJECT" || fail "git init project"
+(cd "$PROJECT" && "$BIN" setup --project </dev/null >/dev/null) || fail "setup --project"
+for hook in .claude/settings.json .factory/hooks.json .codex/hooks.json \
+  .github/hooks/git-attributed.json .devin/hooks.v1.json .git/hooks/post-commit .git/hooks/pre-push; do
+  [[ -f "$PROJECT/$hook" ]] || fail "setup --project missing $hook"
+done
 
 REPO="$WORK/repo"
 git init -q -b main "$REPO" || fail "git init"
@@ -67,8 +96,8 @@ step "install hooks preserves user content and stays idempotent"
 mkdir -p .git/hooks
 printf '#!/bin/sh\necho USER-HOOK-RAN\n' >.git/hooks/pre-commit
 chmod +x .git/hooks/pre-commit
-"$BIN" install-hooks --agent none --git >/dev/null || fail "install-hooks"
-"$BIN" install-hooks --agent none --git >/dev/null || fail "install-hooks rerun"
+"$BIN" install-hooks --project --agent none >/dev/null || fail "install-hooks"
+"$BIN" install-hooks --project --agent none >/dev/null || fail "install-hooks rerun"
 grep -q "USER-HOOK-RAN" .git/hooks/pre-commit || fail "user hook lost"
 grep -q "attributed" .git/hooks/post-commit || fail "managed post-commit missing"
 [[ -f .git/hooks/pre-push ]] || fail "pre-push hook missing"
@@ -351,7 +380,7 @@ forge_merge_case() {
   git clone -q --no-local --template= "$dir/remote.git" "$dir/dev" 2>/dev/null || fail "$label: clone dev"
   git -C "$dir/dev" config user.name "Dev"
   git -C "$dir/dev" config user.email "dev@example.invalid"
-  (cd "$dir/dev" && "$BIN" install-hooks --agent none --git >/dev/null) || fail "$label: dev hooks"
+  (cd "$dir/dev" && "$BIN" install-hooks --project --agent none >/dev/null) || fail "$label: dev hooks"
   printf 'human top\nhuman middle\nhuman base\n' >"$dir/dev/app.txt"
   git -C "$dir/dev" add app.txt
   git -C "$dir/dev" commit -qm base || fail "$label: base commit"
@@ -464,7 +493,7 @@ for method in squash rebase merge; do
 done
 
 step "uninstall removes managed hooks only"
-"$BIN" uninstall --git >/dev/null || fail "uninstall"
+"$BIN" uninstall --project --agent none >/dev/null || fail "uninstall"
 grep -q "USER-HOOK-RAN" .git/hooks/pre-commit || fail "user hook deleted"
 if grep -q "attributed" .git/hooks/post-commit 2>/dev/null; then
   fail "managed block left in post-commit"
@@ -481,7 +510,7 @@ git init -q "$QUIET"
 git -C "$QUIET" config user.name "Smoke Test"
 git -C "$QUIET" config user.email "smoke@example.invalid"
 git -C "$QUIET" remote add origin "$WORK/quiet-remote.git"
-(cd "$QUIET" && "$MOVABLE" install-hooks --agent claude --git >/dev/null) || fail "quiet install-hooks"
+(cd "$QUIET" && "$MOVABLE" install-hooks --project --agent claude >/dev/null) || fail "quiet install-hooks"
 echo base >"$QUIET/a.txt"
 git -C "$QUIET" add a.txt
 git -C "$QUIET" commit -qm base >/dev/null || fail "quiet base commit"
@@ -522,7 +551,7 @@ cp "$BIN" "$VERSIONED"
 ln -s "$VERSIONED" "$STABLE"
 LINKED="$WORK/linked"
 git init -q "$LINKED"
-(cd "$LINKED" && PATH="$(dirname "$STABLE"):$PATH" git attributed install-hooks --agent none --git --local-notes >/dev/null) ||
+(cd "$LINKED" && PATH="$(dirname "$STABLE"):$PATH" git attributed install-hooks --project --agent none --local-notes >/dev/null) ||
   fail "install-hooks through a symlink"
 grep -q "'$STABLE'" "$LINKED/.git/hooks/post-commit" || fail "post-commit does not use the stable symlink"
 if grep -q "Cellar" "$LINKED/.git/hooks/post-commit"; then

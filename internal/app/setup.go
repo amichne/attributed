@@ -1,237 +1,203 @@
 package app
 
 import (
-	"bufio"
 	"errors"
 	"flag"
 	"fmt"
 	"slices"
 	"strings"
 
+	"github.com/amichne/attributed/internal/gitcmd"
 	"github.com/amichne/attributed/internal/hooks"
-	"github.com/amichne/attributed/internal/preset"
 )
 
-// errSetupCanceled reports that the user left the interactive flow.
-var errSetupCanceled = errors.New("setup canceled; nothing changed")
+const hookCommandUsage = "Usage: git-attributed setup [--agent AGENTS] [--git=false] [--local-notes] [--project]\n\n" +
+	"Install every agent hook and the Git hooks for your user, with no prompts.\n" +
+	"Agent hooks go to each agent's user configuration. Git hooks go to the\n" +
+	"git-attributed Git template, which init.templateDir points every new git\n" +
+	"init and git clone at, and to the current repository when there is one.\n" +
+	"Existing hooks keep running: managed blocks merge into them.\n\n" +
+	"AGENTS is claude, droid, codex, copilot, or devin, a comma-separated list\n" +
+	"of them, all, or none. The default is all.\n" +
+	"--project writes agent hooks to the repository's settings, to commit and\n" +
+	"share, and Git hooks to this repository only.\n" +
+	"--local-notes keeps notes local: no pre-push hook and no notes fetch.\n" +
+	"install-hooks is the same command."
 
-const gitHookValue = "git"
+const uninstallUsage = "Usage: git-attributed uninstall [--agent AGENTS] [--git=false] [--project]\n\n" +
+	"Remove only configuration managed by git-attributed, from the places\n" +
+	"setup writes with the same flags."
 
-// hookChoice is one hook setup can install.
-type hookChoice struct {
-	label string
-	value string
-}
+// hookScope is where setup writes hooks.
+type hookScope int
 
-// hookChoices lists every hook setup can install, in display order. Setup
-// never inspects the system to guess which agents are in use, so the list
-// and its defaults are the same on every machine.
-func hookChoices() []hookChoice {
-	labels := map[string]string{
-		"claude":  "Claude Code",
-		"droid":   "Factory Droid",
-		"codex":   "Codex",
-		"copilot": "GitHub Copilot",
-		"devin":   "Devin",
-	}
-	choices := make([]hookChoice, 0, len(preset.Agents)+1)
-	for _, agent := range preset.Agents {
-		label := labels[agent]
-		if label == "" {
-			label = agent
-		}
-		choices = append(choices, hookChoice{label: label, value: agent})
-	}
-	return append(choices, hookChoice{label: "Git (commit attribution, note sharing)", value: gitHookValue})
-}
+const (
+	// userScope writes agent hooks to the user's home configuration and Git
+	// hooks to the managed Git template and the current repository.
+	userScope hookScope = iota
+	// projectScope writes agent and Git hooks to the current repository.
+	projectScope
+)
 
-// setupPlan is the complete set of decisions setup applies.
-type setupPlan struct {
+// hookPlan is the complete set of decisions setup and uninstall apply.
+type hookPlan struct {
 	agents     []string
 	git        bool
-	user       bool
 	localNotes bool
+	scope      hookScope
 }
 
-func (plan setupPlan) agentValue() string {
+func (plan hookPlan) agentValue() string {
 	if len(plan.agents) == 0 {
 		return "none"
-	}
-	if len(plan.agents) == len(preset.Agents) {
-		return "all"
 	}
 	return strings.Join(plan.agents, ",")
 }
 
-func (plan setupPlan) options() hooks.Options {
-	return hooks.Options{Agent: plan.agentValue(), Git: plan.git, User: plan.user, LocalNotes: plan.localNotes}
-}
-
-// command returns the non-interactive invocation that applies the plan.
-func (plan setupPlan) command() string {
-	parts := []string{"git attributed setup --yes --agent " + plan.agentValue()}
-	if !plan.git {
-		parts = append(parts, "--git=false")
-	}
-	if plan.user && len(plan.agents) > 0 {
-		parts = append(parts, "--user")
-	}
-	if plan.localNotes && plan.git {
-		parts = append(parts, "--local-notes")
-	}
-	return strings.Join(parts, " ")
-}
-
-func (plan setupPlan) validate() error {
-	if len(plan.agents) == 0 && !plan.git {
-		return errors.New("select an agent or Git hooks")
-	}
-	if plan.localNotes && !plan.git {
-		return errors.New("--local-notes requires Git hooks")
-	}
-	return nil
-}
-
-// runSetup installs hooks. On an interactive terminal without --yes it
-// first lets the user adjust the selection; otherwise it applies the flags
-// and defaults directly.
-func runSetup(env *Env, command *command, args []string) (int, error) {
-	plan, yes, err := parseSetupFlags(command, args)
-	if err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			fmt.Fprintln(env.Stdout, command.usage)
-			return ExitSuccess, nil
+// operations lists the hook changes the plan makes. inRepository tells
+// whether setup runs inside a Git work tree.
+func (plan hookPlan) operations(inRepository bool) []hooks.Options {
+	switch plan.scope {
+	case projectScope:
+		return []hooks.Options{{Agent: plan.agentValue(), Git: plan.git, LocalNotes: plan.localNotes}}
+	case userScope:
+		operations := []hooks.Options{{
+			Agent:      plan.agentValue(),
+			Git:        plan.git,
+			User:       true,
+			Template:   plan.git,
+			LocalNotes: plan.localNotes,
+		}}
+		if plan.git && inRepository {
+			operations = append(operations, hooks.Options{Agent: "none", Git: true, LocalNotes: plan.localNotes})
 		}
+		return operations
+	}
+	panic(fmt.Sprintf("unknown hook scope %d", plan.scope))
+}
+
+func runSetup(env *Env, command *command, args []string) (int, error) {
+	return runHookPlan(env, command, args, hooks.Install, writeInstallResult)
+}
+
+func runUninstall(env *Env, command *command, args []string) (int, error) {
+	return runHookPlan(env, command, args, hooks.Uninstall, writeUninstallResult)
+}
+
+func runHookPlan(
+	env *Env,
+	command *command,
+	args []string,
+	change func(string, hooks.Options) (hooks.Result, error),
+	report func(*Env, hookPlan, hooks.Result),
+) (int, error) {
+	plan, err := parseHookPlan(command, args)
+	if errors.Is(err, flag.ErrHelp) {
+		fmt.Fprintln(env.Stdout, command.usage)
+		return ExitSuccess, nil
+	}
+	if err != nil {
 		return commandUsageError(env, command, err)
 	}
 	dir, err := env.workingDir()
 	if err != nil {
 		return operationalError(env, command.name, err)
 	}
-	if env.Interactive && !yes {
-		plan, err = promptSetup(env, plan)
-		if errors.Is(err, errSetupCanceled) {
-			fmt.Fprintf(env.Stderr, "git-attributed %s: %v\n", command.name, err)
-			return ExitFailure, fmt.Errorf("git-attributed %s: %w", command.name, err)
-		}
-		if err != nil {
-			return operationalError(env, command.name, err)
-		}
-	}
-	options := plan.options()
-	result, err := hooks.Install(dir, options)
+	inRepository, err := insideRepository(dir)
 	if err != nil {
 		return operationalError(env, command.name, err)
 	}
-	writeInstallResult(env, options, result)
+	var combined hooks.Result
+	for _, options := range plan.operations(inRepository) {
+		result, err := change(dir, options)
+		if err != nil {
+			return operationalError(env, command.name, err)
+		}
+		combined.Changed = append(combined.Changed, result.Changed...)
+		combined.ConfigChanged = combined.ConfigChanged || result.ConfigChanged
+	}
+	report(env, plan, combined)
 	return ExitSuccess, nil
 }
 
-func parseSetupFlags(command *command, args []string) (setupPlan, bool, error) {
+// insideRepository reports whether dir is inside a Git work tree.
+func insideRepository(dir string) (bool, error) {
+	_, err := gitcmd.Discover(dir)
+	if err == nil {
+		return true, nil
+	}
+	if gitcmd.IsNotRepository(err) {
+		return false, nil
+	}
+	return false, err
+}
+
+func parseHookPlan(command *command, args []string) (hookPlan, error) {
 	flags := flag.NewFlagSet(command.name, flag.ContinueOnError)
 	flags.SetOutput(new(strings.Builder))
 	agent := flags.String("agent", "all", "claude, droid, codex, copilot, devin, a comma-separated list, all, or none")
-	gitHook := flags.Bool("git", true, "install Git attribution hooks")
+	gitHook := flags.Bool("git", true, "manage Git attribution hooks")
 	localNotes := flags.Bool("local-notes", false, "disable automatic attribution note sharing")
-	user := flags.Bool("user", false, "use user agent configuration")
-	project := flags.Bool("project", false, "use project agent configuration")
-	yes := flags.Bool("yes", false, "skip prompts and apply flags and defaults")
+	user := flags.Bool("user", false, "use user configuration, the default")
+	project := flags.Bool("project", false, "use repository configuration")
+	// --yes is what setup took to skip its prompts. Setup no longer asks,
+	// so it changes nothing, and older scripts that pass it keep working.
+	flags.Bool("yes", false, "accepted for compatibility; setup never prompts")
 	if err := flags.Parse(args); err != nil {
-		return setupPlan{}, false, err
+		return hookPlan{}, err
 	}
 	if flags.NArg() != 0 {
-		return setupPlan{}, false, errors.New("unexpected positional argument")
+		return hookPlan{}, errors.New("unexpected positional argument")
 	}
 	if *user && *project {
-		return setupPlan{}, false, errors.New("--user and --project are mutually exclusive")
+		return hookPlan{}, errors.New("--user and --project are mutually exclusive")
 	}
 	agents, err := hooks.SelectAgents(*agent)
 	if err != nil {
-		return setupPlan{}, false, err
+		return hookPlan{}, err
 	}
-	plan := setupPlan{agents: agents, git: *gitHook, user: *user, localNotes: *localNotes}
-	if err := plan.validate(); err != nil {
-		return setupPlan{}, false, err
+	if len(agents) == 0 && !*gitHook {
+		return hookPlan{}, errors.New("select an agent or Git hooks")
 	}
-	return plan, *yes, nil
+	if *localNotes && !*gitHook {
+		return hookPlan{}, errors.New("--local-notes requires Git hooks")
+	}
+	scope := userScope
+	if *project {
+		scope = projectScope
+	}
+	return hookPlan{agents: agents, git: *gitHook, localNotes: *localNotes, scope: scope}, nil
 }
 
-// promptSetup runs the interactive flow with the key selector when the
-// terminal switches to raw input, and line by line otherwise. The
-// terminal mode is restored before it returns.
-func promptSetup(env *Env, plan setupPlan) (setupPlan, error) {
-	in := bufio.NewReader(env.Stdin)
-	if env.Terminal != nil {
-		if restore, err := env.Terminal.MakeRaw(); err == nil {
-			next, flowErr := setupFlow(&keyPrompt{in: in, out: env.Stderr}, plan)
-			return next, errors.Join(flowErr, restore())
-		}
+// writeInstallResult reports the files an install changed and what each
+// agent still needs before its new hooks run.
+func writeInstallResult(env *Env, plan hookPlan, result hooks.Result) {
+	for _, path := range result.Changed {
+		fmt.Fprintf(env.Stdout, "updated %s\n", path)
 	}
-	return setupFlow(&linePrompt{in: in, out: env.Stderr}, plan)
+	unchanged := len(result.Changed) == 0 && !result.ConfigChanged
+	if unchanged {
+		fmt.Fprintln(env.Stdout, "hooks already installed")
+	}
+	if result.ConfigChanged {
+		fmt.Fprintln(env.Stdout, "updated global git config init.templateDir")
+	}
+	if plan.git && !plan.localNotes {
+		fmt.Fprintln(env.Stdout, "attribution notes will be pushed automatically")
+	}
+	if !unchanged && slices.Contains(plan.agents, "codex") {
+		fmt.Fprintln(env.Stdout, "Codex runs new hooks only after you trust them: open /hooks in Codex")
+	}
 }
 
-// setupFlow asks for the hooks, the agent scope, and note sharing, starting
-// from plan, then asks to confirm the result.
-func setupFlow(prompt setupPrompter, plan setupPlan) (setupPlan, error) {
-	choices := hookChoices()
-	labels := make([]string, len(choices))
-	selected := make([]bool, len(choices))
-	for i, choice := range choices {
-		labels[i] = choice.label
-		selected[i] = choice.value == gitHookValue && plan.git || slices.Contains(plan.agents, choice.value)
+func writeUninstallResult(env *Env, _ hookPlan, result hooks.Result) {
+	for _, path := range result.Changed {
+		fmt.Fprintf(env.Stdout, "updated %s\n", path)
 	}
-	var next setupPlan
-	for {
-		accepted, err := prompt.chooseMany("Hooks to install", labels, selected)
-		if err != nil {
-			return setupPlan{}, err
-		}
-		next = setupPlan{}
-		for i, choice := range choices {
-			switch {
-			case !accepted[i]:
-			case choice.value == gitHookValue:
-				next.git = true
-			default:
-				next.agents = append(next.agents, choice.value)
-			}
-		}
-		if next.validate() == nil {
-			break
-		}
-		prompt.note("Select at least one hook.")
-		selected = accepted
+	if result.ConfigChanged {
+		fmt.Fprintln(env.Stdout, "removed global git config init.templateDir")
 	}
-	if len(next.agents) > 0 {
-		current := 0
-		if plan.user {
-			current = 1
-		}
-		scope, err := prompt.chooseOne("Agent hook scope", []string{
-			"This project (settings inside the repository)",
-			"Your user (settings in your home directory)",
-		}, current)
-		if err != nil {
-			return setupPlan{}, err
-		}
-		next.user = scope == 1
+	if len(result.Changed) == 0 && !result.ConfigChanged {
+		fmt.Fprintln(env.Stdout, "no managed hooks found")
 	}
-	if next.git {
-		prompt.note("Attribution notes record repository paths, line ranges, agent and model")
-		prompt.note("names, author identities, session IDs, and timestamps.")
-		share, err := prompt.confirm("Push attribution notes with your commits?", !plan.localNotes)
-		if err != nil {
-			return setupPlan{}, err
-		}
-		next.localNotes = !share
-	}
-	prompt.note("Same setup without prompts: " + next.command())
-	install, err := prompt.confirm("Install these hooks?", true)
-	if err != nil {
-		return setupPlan{}, err
-	}
-	if !install {
-		return setupPlan{}, errSetupCanceled
-	}
-	return next, nil
 }

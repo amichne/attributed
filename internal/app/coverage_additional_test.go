@@ -457,10 +457,10 @@ func assertHookFailures(t *testing.T) {
 	if err := os.WriteFile(filePath, []byte("file"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if code, _, _, err := appRun(filePath, zeroTime(), nil, "install-hooks", "--agent", "none", "--git"); code != ExitFailure || err == nil {
+	if code, _, _, err := appRun(filePath, zeroTime(), nil, "install-hooks", "--project", "--agent", "none"); code != ExitFailure || err == nil {
 		t.Fatalf("install hooks on file = %d, %v", code, err)
 	}
-	if code, _, _, err := appRun(filePath, zeroTime(), nil, "uninstall", "--agent", "none", "--git"); code != ExitFailure || err == nil {
+	if code, _, _, err := appRun(filePath, zeroTime(), nil, "uninstall", "--project", "--agent", "none"); code != ExitFailure || err == nil {
 		t.Fatalf("uninstall hooks on file = %d, %v", code, err)
 	}
 }
@@ -514,9 +514,9 @@ func TestCheckpointCaptureStorageFailure(t *testing.T) {
 func TestProductArgumentHelpers(t *testing.T) {
 	t.Parallel()
 	command := lookup("install-hooks")
-	options, err := parseHookOptions(command, []string{"--agent", "none", "--git"})
-	if err != nil || !options.Git || options.Agent != "none" || options.User {
-		t.Fatalf("parseHookOptions default scope = %+v, %v", options, err)
+	plan, err := parseHookPlan(command, []string{"--agent", "none"})
+	if err != nil || !plan.git || len(plan.agents) != 0 || plan.scope != userScope {
+		t.Fatalf("parseHookPlan default scope = %+v, %v", plan, err)
 	}
 	for _, args := range [][]string{
 		{"extra"},
@@ -524,8 +524,8 @@ func TestProductArgumentHelpers(t *testing.T) {
 		{"--template"},
 		{"--agent", "other"},
 	} {
-		if _, err := parseHookOptions(command, args); err == nil {
-			t.Fatalf("parseHookOptions(%v) returned nil error", args)
+		if _, err := parseHookPlan(command, args); err == nil {
+			t.Fatalf("parseHookPlan(%v) returned nil error", args)
 		}
 	}
 	for _, args := range [][]string{

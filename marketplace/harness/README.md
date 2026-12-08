@@ -34,17 +34,18 @@ Gemini install forms have not been run against their branches yet.
 
 ## Agents git-attributed installs directly
 
-`install-hooks` writes these agents' own hook files and merges with any hooks
-already there:
+`git attributed setup` writes every one of these agents' hook files for your
+user, merging with any hooks already there, and installs the Git hooks. To
+write an agent's hooks into the repository instead, to commit and share them:
 
 ```sh
-git attributed install-hooks --agent codex --git      # .codex/hooks.json
-git attributed install-hooks --agent copilot --git    # .github/hooks/git-attributed.json
-git attributed install-hooks --agent devin --git      # .devin/hooks.v1.json
+git attributed setup --project --agent codex      # .codex/hooks.json
+git attributed setup --project --agent copilot    # .github/hooks/git-attributed.json
+git attributed setup --project --agent devin      # .devin/hooks.v1.json
 ```
 
 Combine agents with commas, as in `--agent claude,copilot`. The setup commands
-below run the same command for you:
+below run the project form for you:
 
 | Agent | Setup command | Copy it to |
 | --- | --- | --- |
@@ -105,7 +106,9 @@ because nothing observed them.
 
 ## Git hooks
 
-The Git side is the same for every agent and needs no template:
+The Git side is the same for every agent. `git attributed setup --agent none`
+installs it for your user: in the Git template for new clones and in the
+current repository. For this repository only:
 
 ```sh
 git attributed install-hooks --agent none --git --project
