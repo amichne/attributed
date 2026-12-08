@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"strings"
 )
 
@@ -21,6 +20,9 @@ var networkVariables = map[string]bool{
 	"GIT_SSL_CAINFO":    true,
 	"GIT_SSL_CAPATH":    true,
 }
+
+// networkTimeout bounds one fetch or push of the attribution notes.
+var networkTimeout = commandTimeout
 
 // ErrNoRemoteNotes reports a remote that has no refs/notes/attributed,
 // as before anyone pushed notes to it.
@@ -60,14 +62,13 @@ func (repo *Repo) FetchNotes(remote string) error {
 	if remote == "" || strings.HasPrefix(remote, "-") || strings.ContainsAny(remote, "\x00\n\r") {
 		return fmt.Errorf("invalid remote %q", remote)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), commandTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), networkTimeout)
 	defer cancel()
-	command := exec.CommandContext(ctx, repo.gitBin,
+	command := repo.command(ctx,
 		"-c", "fetch.fsckObjects=true",
 		"fetch", "--quiet", "--no-tags", "--no-recurse-submodules",
 		"--no-write-fetch-head", "--no-auto-maintenance", "--no-filter", "--refmap=",
 		"--", remote, "+"+attributedNotesRef+":"+RemoteNotesRef)
-	command.Dir = repo.Root
 	command.Env = append(networkEnvironment(),
 		"GIT_TERMINAL_PROMPT=0",
 		"GIT_ATTRIBUTED_NESTED=1",
@@ -101,12 +102,11 @@ func (repo *Repo) PushNotes(remote string) error {
 	if remote == "" || strings.HasPrefix(remote, "-") || strings.ContainsAny(remote, "\x00\n\r") {
 		return fmt.Errorf("invalid remote %q", remote)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), commandTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), networkTimeout)
 	defer cancel()
-	command := exec.CommandContext(ctx, repo.gitBin,
+	command := repo.command(ctx,
 		"push", "--quiet", "--no-verify", "--",
 		remote, attributedNotesRef+":"+attributedNotesRef)
-	command.Dir = repo.Root
 	command.Env = append(networkEnvironment(),
 		"GIT_TERMINAL_PROMPT=0",
 		"GIT_ATTRIBUTED_NESTED=1",
