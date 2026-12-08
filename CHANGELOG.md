@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.7.0](https://github.com/amichne/attributed/compare/v0.6.2...v0.7.0) (2026-12-08)
+
+
+### ⚠ BREAKING CHANGES
+
+* setup and install-hooks default to user scope with every agent and the Git hooks. The interactive selector and the --template flag are gone; --yes is accepted and does nothing.
+
+### Features
+
+* set up every agent for the user by default, without prompts ([#55](https://github.com/amichne/attributed/issues/55)) ([2712828](https://github.com/amichne/attributed/commit/27128286b800f1c0681bf00aba49564272d90c8e))
+
+
+### Bug Fixes
+
+* stop Git hooks from hanging on network prompts ([#54](https://github.com/amichne/attributed/issues/54)) ([7bf04a7](https://github.com/amichne/attributed/commit/7bf04a71d64889d86cd5fa4be6be74c052777d78))
+
 ## [0.6.2](https://github.com/amichne/attributed/compare/v0.6.1...v0.6.2) (2026-12-04)
 
 
