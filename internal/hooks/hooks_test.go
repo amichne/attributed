@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -140,9 +141,19 @@ func TestInstallAllAgentsAndCustomHooksPath(t *testing.T) {
 	if !ok {
 		t.Fatalf("Claude hooks are not nested under hooks: %+v", claude)
 	}
-	for _, event := range []string{"PreToolUse", "PostToolUse"} {
-		if len(hooks[event].([]any)) != 2 {
-			t.Fatalf("Claude %s hooks = %+v", event, hooks[event])
+	all := []string{"Write|Edit|MultiEdit", "NotebookEdit", claudeShellMatcher, mcpMatcher}
+	for event, want := range map[string][]string{
+		"PreToolUse":  all,
+		"PostToolUse": all,
+		// A failed shell or MCP call may already have written files.
+		"PostToolUseFailure": {claudeShellMatcher, mcpMatcher},
+	} {
+		var matchers []string
+		for _, entry := range hooks[event].([]any) {
+			matchers = append(matchers, entry.(map[string]any)["matcher"].(string))
+		}
+		if !slices.Equal(matchers, want) {
+			t.Fatalf("Claude %s matchers = %q, want %q", event, matchers, want)
 		}
 	}
 }

@@ -16,6 +16,8 @@ Attributed records what the agent reports about its own edits, at the moment it 
 <Steps>
   <Step title="The agent reports the edit">
     Each supported agent calls a hook before and after a file edit or shell command. The hook event names the tool, the files, the session, and usually the model. Attributed reads it from stdin.
+
+    A shell command, or an MCP tool in Claude Code or Codex, can write any file without naming it. For those, Attributed snapshots every changed file in the worktree before and after the call, and the files that changed in between belong to the agent. Claude Code reports a command that exits non-zero as a failure, so its writes are recorded from the failure hook too.
   </Step>
   <Step title="Attributed snapshots the file">
     Before the edit, the file is stored as a Git blob: that is the human baseline. After the edit, the new content is stored again. Both snapshots and the event metadata are appended to a local checkpoint log in the Git directory.

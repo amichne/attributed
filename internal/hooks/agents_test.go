@@ -61,14 +61,15 @@ func TestInstallWritesEachAgentsNativeFormat(t *testing.T) {
 		agent, path      string
 		nested, copilot  bool
 		pre, post        string
-		edit, shell      string
+		matchers         []string
 		wantVersionField bool
 	}{
-		{"codex", ".codex/hooks.json", true, false, "PreToolUse", "PostToolUse", "^apply_patch$", "^Bash$", false},
+		{"codex", ".codex/hooks.json", true, false, "PreToolUse", "PostToolUse",
+			[]string{"^apply_patch$", "^Bash$", "^mcp__"}, false},
 		{"copilot", ".github/hooks/git-attributed.json", true, true, "preToolUse", "postToolUse",
-			"apply_patch|create|edit|write|str_replace_editor", "bash|powershell", true},
+			[]string{"apply_patch|create|edit|write|str_replace_editor", "bash|powershell"}, true},
 		{"devin", ".devin/hooks.v1.json", false, false, "PreToolUse", "PostToolUse",
-			"^(edit|write|apply_patch|notebook_edit)$", "^exec$", false},
+			[]string{"^(edit|write|apply_patch|notebook_edit)$", "^exec$"}, false},
 	} {
 		t.Run(test.agent, func(t *testing.T) {
 			t.Parallel()
@@ -88,13 +89,13 @@ func TestInstallWritesEachAgentsNativeFormat(t *testing.T) {
 			for event, kind := range map[string]string{test.pre: "human", test.post: "ai"} {
 				commands := agentHooks(t, config, test.nested, test.copilot, event)
 				want := "'git-attributed' checkpoint " + test.agent + " --managed-by git-attributed --type " + kind + " --hook-input stdin"
-				for _, matcher := range []string{test.edit, test.shell} {
+				for _, matcher := range test.matchers {
 					if !strings.HasPrefix(commands[matcher], guardProbe) || !strings.HasSuffix(commands[matcher], want) {
 						t.Fatalf("%s %q runs %q, want a guarded %q", event, matcher, commands[matcher], want)
 					}
 				}
-				if len(commands) != 2 {
-					t.Fatalf("%s has hooks %v, want only the edit and shell hooks", event, commands)
+				if len(commands) != len(test.matchers) {
+					t.Fatalf("%s has hooks %v, want only %q", event, commands, test.matchers)
 				}
 			}
 			again, err := Install(root, Options{Agent: test.agent})

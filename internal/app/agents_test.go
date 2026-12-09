@@ -179,3 +179,77 @@ func TestInstallHooksRejectsUnknownAgents(t *testing.T) {
 		t.Fatalf("install-hooks --agent claude,cursor = %d, %v", code, err)
 	}
 }
+
+// Tools that can write any file without naming it are captured from the
+// worktree before and after the call. Each case pairs a before hook with the
+// event the agent sends when the call ends.
+func TestWindowedToolsAttributeTheirWrites(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name, preset, end, want string
+		fields                  map[string]any
+	}{
+		{
+			// A Bash command that exits non-zero ends in PostToolUseFailure.
+			name: "claude failed bash", preset: "claude", end: "PostToolUseFailure", want: "ai:claude/",
+			fields: map[string]any{
+				"tool_name": "Bash", "tool_input": map[string]any{"command": "python3 fix.py && go test ./..."},
+				"error": "Exit code 1\nFAIL",
+			},
+		},
+		{
+			name: "claude mcp tool", preset: "claude", end: "PostToolUse", want: "ai:claude/",
+			fields: map[string]any{
+				"tool_name": "mcp__kast__replace_body", "tool_input": map[string]any{"symbol": "add"},
+			},
+		},
+		{
+			name: "codex mcp tool", preset: "codex", end: "PostToolUse", want: "ai:codex/gpt-6.2-sol",
+			fields: map[string]any{
+				"tool_name": "mcp__kast__replace_body", "tool_input": map[string]any{"symbol": "add"},
+				"model": "gpt-6.2-sol",
+			},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			root := appRepo(t)
+			appWrite(t, root, "file.txt", "base\n")
+			appCommit(t, root, "base")
+			payload := func(event string) string {
+				fields := map[string]any{
+					"session_id": "s-1", "cwd": root, "hook_event_name": event,
+					"tool_use_id": "call-1", "transcript_path": filepath.Join(root, "missing.jsonl"),
+				}
+				for key, value := range test.fields {
+					fields[key] = value
+				}
+				return agentPayload(t, fields)
+			}
+			now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+			stdout := runCheckpointBlameFlow(t, root, now, test.preset, payload("PreToolUse"), payload(test.end))
+			if !strings.Contains(stdout, test.want) {
+				t.Fatalf("blame %q does not attribute the written line to %s", stdout, test.want)
+			}
+		})
+	}
+}
+
+func TestClaudeNotebookEditFlow(t *testing.T) {
+	t.Parallel()
+	root := appRepo(t)
+	appWrite(t, root, "file.txt", "base\n")
+	appCommit(t, root, "base")
+	payload := func(event string) string {
+		return agentPayload(t, map[string]any{
+			"session_id": "s-1", "cwd": root, "hook_event_name": event, "tool_use_id": "call-1",
+			"transcript_path": filepath.Join(root, "missing.jsonl"), "tool_name": "NotebookEdit",
+			"tool_input": map[string]any{"notebook_path": filepath.Join(root, "file.txt"), "new_source": "ai"},
+		})
+	}
+	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	stdout := runCheckpointBlameFlow(t, root, now, "claude", payload("PreToolUse"), payload("PostToolUse"))
+	if !strings.Contains(stdout, "ai:claude/") {
+		t.Fatalf("blame %q does not attribute the notebook edit to Claude Code", stdout)
+	}
+}
