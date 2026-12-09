@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.1](https://github.com/amichne/attributed/compare/v0.8.0...v0.8.1) (2026-12-09)
+
+
+### Bug Fixes
+
+* attribute writes from failed shell commands, MCP tools, and notebook edits ([#59](https://github.com/amichne/attributed/issues/59)) ([7d6d47b](https://github.com/amichne/attributed/commit/7d6d47ba41bf777cda2484134e0923e28a4ebf62))
+
 ## [0.8.0](https://github.com/amichne/attributed/compare/v0.7.0...v0.8.0) (2026-12-08)
 
 
