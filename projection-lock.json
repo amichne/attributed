@@ -2,9 +2,9 @@
   "files": {
     "LICENSE": "5739e47ce8e4f54a80975ce5335ab2e56b078e2558d27eab6556650fe032c69a",
     "commands/git-attributed-setup.toml": "aa586807f70189f1e91adedd553e99b9e9e3673384e338ef1488282886ba6093",
-    "gemini-extension.json": "81821f10037eb7cd0c7dff08d4fd7d874dfc8cb9bb6561a8b456bea8ad7219c3"
+    "gemini-extension.json": "606de196b53d377b919e4036c975c8545a7ca0d0e9c72e8febcad55158801e0c"
   },
   "pkl": "0.33.0",
-  "sourceSha": "39d66d897ec2e8c12b4e34a36fcb0681b1eb067ce90b5332de87a994cb8eb5d9",
+  "sourceSha": "98faeba48e55e55078efa2416d8160a3542677c0aaedbe3733075670ce6947c4",
   "version": 1
 }
