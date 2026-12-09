@@ -42,6 +42,8 @@ Git hooks call the binary by its absolute path. If you move or reinstall it some
 ## Rough edges
 
 - **Unobserved lines count as the commit author.** A line changed with no agent checkpoint is labeled human. Telling missing evidence apart from observed human edits is an open proposal.
+- **A shell command's window includes everyone's writes.** A file you save while an agent's shell command or MCP tool runs is attributed to the agent, because nothing tells Attributed which process wrote it.
+- **Writes after a command returns count as the commit author's.** A command Claude Code runs in the background, or a Codex command that keeps running after its first output, closes its window early. Its later writes carry no agent evidence.
 - **Concurrent shell edits can be ambiguous.** When two sessions run shell commands on the same file and the agent supplies no event ID, a checkpoint can't always be tied to one session.
 - **Attribution is self-reported.** Notes record what local hooks observed. Signing is tracked in [issue #8](https://github.com/amichne/attributed/issues/8).
 - **Some agents report less.** Copilot sends no model name, so its lines read `ai:copilot/unknown`. Devin's hooks follow its documentation and have not been run against a real session.

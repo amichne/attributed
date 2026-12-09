@@ -128,31 +128,69 @@ func homeOverride(home, variable, dir string) string {
 	return filepath.Join(home, dir)
 }
 
-// agentEvents names an agent's before and after tool events and the tool
-// names its hooks match.
+// agentEvents names an agent's tool events and the tools its hooks match.
+// An edit tool names the files it changes. Any other tool that can change
+// files, such as a shell or an MCP tool, is captured by snapshotting the
+// worktree before and after it runs.
 type agentEvents struct {
-	pre, post   string
-	editMatcher string
-	shellMatch  string
+	pre, post string
+	// failure is the event the agent sends in place of post when a tool
+	// call fails, or "" when it sends none.
+	failure string
+	// editMatchers match tools whose input names the files they change.
+	editMatchers []string
+	// windowMatchers match tools whose changes are found by comparing the
+	// worktree before and after the call.
+	windowMatchers []string
 }
 
 func eventsFor(agent string) agentEvents {
 	switch agent {
 	case "droid":
-		return agentEvents{"PreToolUse", "PostToolUse", "Edit|Create|ApplyPatch", claudeShellMatcher}
+		return agentEvents{
+			pre: "PreToolUse", post: "PostToolUse",
+			editMatchers:   []string{"Edit|Create|ApplyPatch"},
+			windowMatchers: []string{claudeShellMatcher},
+		}
 	case "claude":
-		return agentEvents{"PreToolUse", "PostToolUse", "Write|Edit|MultiEdit", claudeShellMatcher}
+		// A Bash command that exits non-zero ends in PostToolUseFailure, not
+		// PostToolUse, after it may already have written files.
+		return agentEvents{
+			pre: "PreToolUse", post: "PostToolUse", failure: "PostToolUseFailure",
+			editMatchers:   []string{"Write|Edit|MultiEdit", "NotebookEdit"},
+			windowMatchers: []string{claudeShellMatcher, mcpMatcher},
+		}
 	case "codex":
 		// Codex matchers are regular expressions on tool_name.
-		return agentEvents{"PreToolUse", "PostToolUse", "^apply_patch$", "^Bash$"}
+		return agentEvents{
+			pre: "PreToolUse", post: "PostToolUse",
+			editMatchers:   []string{"^apply_patch$"},
+			windowMatchers: []string{"^Bash$", mcpMatcher},
+		}
 	case "copilot":
 		// Copilot anchors its matchers to the whole tool name.
-		return agentEvents{"preToolUse", "postToolUse", "apply_patch|create|edit|write|str_replace_editor", "bash|powershell"}
+		return agentEvents{
+			pre: "preToolUse", post: "postToolUse",
+			editMatchers:   []string{"apply_patch|create|edit|write|str_replace_editor"},
+			windowMatchers: []string{"bash|powershell"},
+		}
 	case "devin":
 		// Devin matchers are unanchored regular expressions on tool_name.
-		return agentEvents{"PreToolUse", "PostToolUse", "^(edit|write|apply_patch|notebook_edit)$", "^exec$"}
+		return agentEvents{
+			pre: "PreToolUse", post: "PostToolUse",
+			editMatchers:   []string{"^(edit|write|apply_patch|notebook_edit)$"},
+			windowMatchers: []string{"^exec$"},
+		}
 	}
 	return agentEvents{}
 }
 
+// claudeShellMatcher holds only exact-name characters, so Claude Code
+// compares each alternative with the whole tool name.
 const claudeShellMatcher = "Bash|Shell|RunCommand|run_command|Execute|execute_command|Terminal"
+
+// mcpMatcher is a regular expression for every MCP tool, which Claude Code
+// and Codex both name mcp__<server>__<tool>. It stays a separate entry:
+// joined with an exact-name list it would turn the whole list into an
+// unanchored regular expression.
+const mcpMatcher = "^mcp__"

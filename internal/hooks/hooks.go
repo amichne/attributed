@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -1562,24 +1563,26 @@ func agentSpecs(agent, executable string) map[string][]hookSpec {
 		return guardedAgentCommand(executable, quoteExecutable(executable)+
 			" checkpoint "+agent+" --managed-by git-attributed --type "+kind+" --hook-input stdin")
 	}
+	specs := func(matchers []string, command string) []hookSpec {
+		result := make([]hookSpec, 0, len(matchers))
+		for _, matcher := range matchers {
+			result = append(result, hookSpec{matcher: matcher, command: command})
+		}
+		return result
+	}
+	all := append(slices.Clone(events.editMatchers), events.windowMatchers...)
 	before := checkpoint("human")
 	after := checkpoint("ai")
-	return map[string][]hookSpec{
-		events.pre: {{
-			matcher: events.editMatcher,
-			command: before,
-		}, {
-			matcher: events.shellMatch,
-			command: before,
-		}},
-		events.post: {{
-			matcher: events.editMatcher,
-			command: after,
-		}, {
-			matcher: events.shellMatch,
-			command: after,
-		}},
+	result := map[string][]hookSpec{
+		events.pre:  specs(all, before),
+		events.post: specs(all, after),
 	}
+	if events.failure != "" {
+		// A failed edit wrote nothing, but a failed shell or MCP call may
+		// have, and its window stays open until this closes it.
+		result[events.failure] = specs(events.windowMatchers, after)
+	}
+	return result
 }
 
 func quoteExecutable(path string) string {

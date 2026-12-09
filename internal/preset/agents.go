@@ -40,7 +40,8 @@ type codexPayload struct {
 }
 
 // parseCodex reads Codex hook input. Codex names its shell tool Bash and its
-// file tool apply_patch, whose patch text arrives in tool_input.command.
+// file tool apply_patch, whose patch text arrives in tool_input.command. MCP
+// tools are captured like shell commands.
 func parseCodex(explicit model.Author, data []byte) (Event, bool, error) {
 	if explicit != model.AuthorHuman && explicit != model.AuthorAI {
 		return Event{}, false, errors.New("explicit type must be human or ai")
@@ -49,7 +50,7 @@ func parseCodex(explicit model.Author, data []byte) (Event, bool, error) {
 	if err := json.Unmarshal(data, &payload); err != nil {
 		return Event{}, false, fmt.Errorf("decode codex hook input: %w", err)
 	}
-	if payload.ToolName == "Bash" {
+	if payload.ToolName == "Bash" || isMCPTool(payload.ToolName) {
 		event, handled, err := shellEvent("codex", explicit, payload.Model, payload.SessionID, payload.ToolUseID)
 		if err == nil && handled {
 			event.TranscriptPath = payload.TranscriptPath

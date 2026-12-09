@@ -53,7 +53,7 @@ func Parse(name string, explicit model.Author, input io.Reader) (event Event, ha
 			// Another agent ran Claude Code's hooks; its own hooks record it.
 			return Event{}, false, nil
 		}
-		return parseToolHook("claude", explicit, data, []string{"Write", "Edit", "MultiEdit"})
+		return parseToolHook("claude", explicit, data, []string{"Write", "Edit", "MultiEdit", "NotebookEdit"})
 	case "codex":
 		return parseCodex(explicit, data)
 	case "copilot":
@@ -136,7 +136,11 @@ func parseToolHook(agent string, explicit model.Author, data []byte, allowed []s
 	if err := json.Unmarshal(data, &payload); err != nil {
 		return Event{}, false, fmt.Errorf("decode %s hook input: %w", agent, err)
 	}
-	tool := shortToolName(firstValue(payload.ToolName, payload.ToolNameCamel))
+	name := firstValue(payload.ToolName, payload.ToolNameCamel)
+	if isMCPTool(name) {
+		return toolShellEvent(agent, explicit, &payload)
+	}
+	tool := shortToolName(name)
 	if isShellOperation(tool) {
 		return toolShellEvent(agent, explicit, &payload)
 	}
@@ -209,9 +213,10 @@ func toolInputPaths(tool string, toolInput, toolInputCamel json.RawMessage) ([]s
 		return nil, errors.New("tool_input is missing")
 	}
 	var input struct {
-		FilePath string `json:"file_path"`
-		Patch    string `json:"patch"`
-		Input    string `json:"input"`
+		FilePath     string `json:"file_path"`
+		NotebookPath string `json:"notebook_path"`
+		Patch        string `json:"patch"`
+		Input        string `json:"input"`
 	}
 	if err := json.Unmarshal(raw, &input); err != nil {
 		return nil, fmt.Errorf("decode tool_input: %w", err)
@@ -219,6 +224,12 @@ func toolInputPaths(tool string, toolInput, toolInputCamel json.RawMessage) ([]s
 	if tool == "ApplyPatch" {
 		// Factory sends the ApplyPatch body in input; patch covers other surfaces.
 		return patchPaths(firstValue(input.Patch, input.Input))
+	}
+	if tool == "NotebookEdit" {
+		if input.NotebookPath == "" {
+			return nil, errors.New("tool_input.notebook_path is missing")
+		}
+		return []string{input.NotebookPath}, nil
 	}
 	if input.FilePath == "" {
 		return nil, errors.New("tool_input.file_path is missing")
@@ -538,6 +549,13 @@ func shellEvent(agent string, explicit model.Author, modelName, session, eventID
 		}
 	}
 	return event, true, nil
+}
+
+// isMCPTool reports whether a tool comes from an MCP server, which Claude
+// Code and Codex name mcp__<server>__<tool>. Such a tool can write any file
+// without naming it, so it is captured like a shell command.
+func isMCPTool(name string) bool {
+	return strings.HasPrefix(name, "mcp__")
 }
 
 func isShellOperation(values ...string) bool {
