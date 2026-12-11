@@ -440,13 +440,21 @@ func appRepoWithCommittedFile(t *testing.T, path, content string) (string, *gitc
 // with the two payloads, commits, annotates, and returns the blame text.
 func runCheckpointBlameFlow(t *testing.T, root string, now time.Time, preset, humanPayload, aiPayload string) string {
 	t.Helper()
-	code, _, stderr, err := appRun(root, now, strings.NewReader(humanPayload),
+	return runCheckpointBlameFlowFrom(t, root, root, now, preset, humanPayload, aiPayload)
+}
+
+// runCheckpointBlameFlowFrom is runCheckpointBlameFlow with the checkpoint
+// hooks running in hookDir, as an agent that starts hooks outside the
+// session's repository does.
+func runCheckpointBlameFlowFrom(t *testing.T, hookDir, root string, now time.Time, preset, humanPayload, aiPayload string) string {
+	t.Helper()
+	code, _, stderr, err := appRun(hookDir, now, strings.NewReader(humanPayload),
 		"checkpoint", preset, "--type", "human", "--hook-input", "stdin")
 	if code != ExitSuccess || err != nil || stderr != "" {
 		t.Fatalf("human checkpoint = %d, %q, %v", code, stderr, err)
 	}
 	appWrite(t, root, "file.txt", "base\nai\n")
-	code, _, stderr, err = appRun(root, now.Add(time.Second), strings.NewReader(aiPayload),
+	code, _, stderr, err = appRun(hookDir, now.Add(time.Second), strings.NewReader(aiPayload),
 		"checkpoint", preset, "--type", "ai", "--hook-input", "stdin")
 	if code != ExitSuccess || err != nil || stderr != "" {
 		t.Fatalf("ai checkpoint = %d, %q, %v", code, stderr, err)

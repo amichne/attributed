@@ -54,7 +54,7 @@ func captureCheckpoint(env *Env, command *command, parsed checkpointArgs) (int, 
 	if parseErr == nil && !handled {
 		return ExitSuccess, nil
 	}
-	repo, err := discoverForEnv(env)
+	repo, err := discoverForSession(env, event.SessionDir)
 	if err != nil {
 		if gitcmd.IsNotRepository(err) {
 			return ExitSuccess, nil
@@ -439,6 +439,16 @@ func parseJSONFlag(args []string) (bool, []string, error) {
 		}
 	}
 	return jsonOutput, rest, nil
+}
+
+// discoverForSession finds the repository of the agent session's directory
+// when the hook input names one, and of the process's directory otherwise.
+func discoverForSession(env *Env, dir preset.SessionDir) (*gitcmd.Repo, error) {
+	path, named := dir.Path()
+	if !named {
+		return discoverForEnv(env)
+	}
+	return gitcmd.Discover(path)
 }
 
 func discoverForEnv(env *Env) (*gitcmd.Repo, error) {

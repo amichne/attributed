@@ -106,6 +106,59 @@ func TestDevinCheckpointFlow(t *testing.T) {
 	}
 }
 
+// Copilot runs a plugin's hooks in the plugin's folder, which can sit in a
+// Git clone of its marketplace. The checkpoint must record into the
+// repository the hook input's cwd names, which is also the directory its
+// paths resolve against, and leave the folder it runs in alone.
+func TestCheckpointRecordsIntoTheRepositoryTheHookInputNames(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 11, 27, 12, 0, 0, 0, time.UTC)
+	cases := []struct {
+		preset, agent string
+		payload       func(root string) string
+	}{
+		{"copilot", "copilot", func(root string) string {
+			return agentPayload(t, map[string]any{
+				"sessionId": "4f1c", "cwd": root, "toolCallId": "call-1", "toolName": "edit",
+				"toolArgs": map[string]any{"path": "file.txt", "old_str": "base", "new_str": "base\nai"},
+			})
+		}},
+		{"codex", "codex", func(root string) string {
+			return agentPayload(t, map[string]any{
+				"session_id": "9b2e", "cwd": root, "model": "gpt-5.5", "tool_name": "apply_patch", "tool_use_id": "call-1",
+				"tool_input": map[string]any{"command": "*** Begin Patch\n*** Update File: file.txt\n@@\n base\n+ai\n*** End Patch\n"},
+			})
+		}},
+		{"devin", "devin", func(root string) string {
+			return agentPayload(t, map[string]any{
+				"hook_event_name": "PostToolUse", "tool_name": "edit", "session_id": "3f8d", "cwd": root,
+				"tool_input": map[string]any{"file_path": "file.txt"},
+			})
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.preset, func(t *testing.T) {
+			t.Parallel()
+			root := appRepo(t)
+			appWrite(t, root, "file.txt", "base\n")
+			appCommit(t, root, "base")
+			pluginClone := appRepo(t)
+			appWrite(t, pluginClone, "plugin.json", "{}\n")
+			appCommit(t, pluginClone, "plugin")
+			payload := tc.payload(root)
+
+			stdout := runCheckpointBlameFlowFrom(t, pluginClone, root, now, tc.preset, payload, payload)
+			if !strings.Contains(stdout, "ai:"+tc.agent+"/") {
+				t.Fatalf("blame %q does not attribute the line to %s", stdout, tc.agent)
+			}
+			code, status, _, err := appRun(pluginClone, now, nil, "status", "--json")
+			if code != ExitSuccess || err != nil || !strings.Contains(status, `"pending_checkpoints":0,`) {
+				t.Fatalf("status in the hook's folder = %d, %q, %v; want no checkpoints there", code, status, err)
+			}
+		})
+	}
+}
+
 func TestCopilotCheckpointFailuresNeverDenyTheTool(t *testing.T) {
 	t.Parallel()
 	root := appRepo(t)

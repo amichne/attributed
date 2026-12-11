@@ -34,7 +34,7 @@ Each test creates a throwaway home and repository and runs `git attributed setup
 
 `src/scenario.ts` gives the expected author of every line: Ada's lines, the agent's lines with agent, model, and session ID, and the line Ada changed after the agent wrote it, as `human-override`. The session ID must equal the thread or session ID the agent's interface returned. `git attributed verify --deep` must report no issues.
 
-The second Copilot test documents a limitation. Copilot SDK 1.0.34 loads no hook files unless the application sets `enableConfigDiscovery: true`, so with the SDK's default options every line is Ada's. The test fails if a later release changes that.
+The Copilot tests cover the three ways an application can configure hook loading. With `enableConfigDiscovery: true`, or with `hookDirectories` naming the `$COPILOT_HOME/hooks` folder that setup writes, every line is attributed as expected. With the SDK's default options, Copilot SDK 1.0.34 loads no hook files, so every line is Ada's. That last test fails if a later release changes the default.
 
 The Copilot tests cover the runtime the SDK bundles, which its manifest names as `copilotCliVersion`. They do not run the standalone `copilot` CLI.
 

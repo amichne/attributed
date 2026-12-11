@@ -120,7 +120,24 @@ By default, the files are `~/.claude/settings.json`, `~/.factory/hooks.json`, `$
 
 The Claude Code, Factory, Codex, and Copilot hooks were tested against real sessions. The Devin hooks follow Devin's documentation. Copilot sends no model name in its hook input, so Attributed reads the model from the session's log in `$COPILOT_HOME/session-state`. VS Code's agent runs the Copilot hooks, so its edits are recorded as Copilot's.
 
-Applications built on the Codex SDK or `codex app-server` run the same user hooks as the Codex CLI, after the same `/hooks` trust. An application built on the Copilot SDK (tested with 1.0.34) runs installed hooks only when it creates its sessions with `enableConfigDiscovery: true`. The SDK's default is `false`, and then nothing is recorded.
+Applications built on the Codex SDK or `codex app-server` run the same user hooks as the Codex CLI, after the same `/hooks` trust. An application built on the Copilot SDK runs no hook files by default. To record its sessions, name the folder that setup writes the Copilot hooks to in `hookDirectories` when you create each session:
+
+```ts
+import os from "node:os";
+import path from "node:path";
+
+const configured = process.env.COPILOT_HOME;
+const copilotHome = configured !== undefined && path.isAbsolute(configured)
+  ? configured
+  : path.join(os.homedir(), ".copilot");
+
+const session = await client.createSession({
+  // ...your other options
+  hookDirectories: [path.join(copilotHome, "hooks")],
+});
+```
+
+If you pass `env` to `CopilotClient`, read `COPILOT_HOME` and the home folder from that `env` instead. The folder holds every user-level Copilot hook, so the session also runs the user's other hooks, as the Copilot CLI does. If setup has not run there, the folder is missing and the session runs normally without recording. `enableConfigDiscovery: true` also runs these hooks, along with the rest of the user's Copilot configuration. With both set, each hook runs once. This was tested with Copilot SDK 1.0.34.
 
 Copilot, VS Code, and Devin also run the hooks in `.claude/settings.json`. The Claude Code hook ignores their events, so each edit is recorded once, by its own agent.
 
