@@ -448,7 +448,26 @@ func discoverForSession(env *Env, dir preset.SessionDir) (*gitcmd.Repo, error) {
 	if !named {
 		return discoverForEnv(env)
 	}
-	return gitcmd.Discover(path)
+	repo, err := gitcmd.Discover(path)
+	if err != nil {
+		return nil, &sessionDirError{dir: path, err: err}
+	}
+	return repo, nil
+}
+
+// sessionDirError is a failure to find the repository of the session
+// directory a hook input names. It keeps the Git failure for errors.As.
+type sessionDirError struct {
+	dir string
+	err error
+}
+
+func (err *sessionDirError) Error() string {
+	return fmt.Sprintf("find the repository of the hook input's cwd %q: %v", err.dir, err.err)
+}
+
+func (err *sessionDirError) Unwrap() error {
+	return err.err
 }
 
 func discoverForEnv(env *Env) (*gitcmd.Repo, error) {
