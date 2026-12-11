@@ -75,6 +75,8 @@ go build -o git-attributed ./cmd/git-attributed && ATTRIBUTED_BIN=./git-attribut
 zizmor .
 ```
 
+[`e2e/`](e2e/README.md) runs pinned Codex and Copilot releases against a canned local model and checks the attribution of every line.
+
 Pull request titles follow [Conventional Commits](https://www.conventionalcommits.org/). [release-please](https://github.com/googleapis/release-please) turns them into a release pull request; merging it publishes the release, and GoReleaser builds the archives and updates the Homebrew cask. `bash scripts/cask-smoke.sh` installs that cask from a local mirror.
 
 `marketplace/` and `commands/` are generated from `integrations/`; see the [projection guide](tools/projection/README.md). `vhs docs/assets/blame.tape` re-records the demo.

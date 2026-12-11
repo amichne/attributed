@@ -118,7 +118,9 @@ A hook that cannot be removed is reported and stays in the ledger. The rest are 
 
 By default, the files are `~/.claude/settings.json`, `~/.factory/hooks.json`, `$CODEX_HOME/hooks.json`, `$COPILOT_HOME/hooks/git-attributed.json`, and `~/.config/devin/config.json`. Codex asks you to trust new user hooks in `/hooks` before they run. Copilot CLI and VS Code run user hooks without `chat.useHooks`, which gates only repository hooks. With `--project`, commit the project files to share the hooks with your team. The Copilot file also runs in the Copilot coding agent, which reads `.github/hooks/` from the cloned repository.
 
-The Claude Code, Factory, Codex, and Copilot hooks were tested against real sessions. The Devin hooks follow Devin's documentation. Copilot sends no model name, so its lines read `ai:copilot/unknown`. VS Code's agent runs the Copilot hooks, so its edits are recorded as Copilot's.
+The Claude Code, Factory, Codex, and Copilot hooks were tested against real sessions. The Devin hooks follow Devin's documentation. Copilot sends no model name in its hook input, so Attributed reads the model from the session's log in `$COPILOT_HOME/session-state`. VS Code's agent runs the Copilot hooks, so its edits are recorded as Copilot's.
+
+Applications built on the Codex SDK or `codex app-server` run the same user hooks as the Codex CLI, after the same `/hooks` trust. An application built on the Copilot SDK (tested with 1.0.34) runs installed hooks only when it creates its sessions with `enableConfigDiscovery: true`. The SDK's default is `false`, and then nothing is recorded.
 
 Copilot, VS Code, and Devin also run the hooks in `.claude/settings.json`. The Claude Code hook ignores their events, so each edit is recorded once, by its own agent.
 
