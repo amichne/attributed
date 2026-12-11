@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.2](https://github.com/amichne/attributed/compare/v0.8.1...v0.8.2) (2026-12-11)
+
+
+### Bug Fixes
+
+* find the repository from the folder the hook input names ([#62](https://github.com/amichne/attributed/issues/62)) ([ab7e52c](https://github.com/amichne/attributed/commit/ab7e52c256c1f372cceb93779e08e0cb99bbf307))
+
 ## [0.8.1](https://github.com/amichne/attributed/compare/v0.8.0...v0.8.1) (2026-12-09)
 
 
