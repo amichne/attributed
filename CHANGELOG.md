@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.0](https://github.com/amichne/attributed/compare/v0.8.2...v0.9.0) (2026-12-11)
+
+
+### Features
+
+* browse recent commit attribution with an on-demand ledger ([#64](https://github.com/amichne/attributed/issues/64)) ([ca44f3d](https://github.com/amichne/attributed/commit/ca44f3d6d1825a5efe237663069432d08d0534bf))
+
 ## [0.8.2](https://github.com/amichne/attributed/compare/v0.8.1...v0.8.2) (2026-12-11)
 
 
