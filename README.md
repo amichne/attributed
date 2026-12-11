@@ -55,6 +55,18 @@ Notes are pushed with your commits. Add `--local-notes` to keep them on your mac
 
 `git attributed hooks` lists every hook Attributed installed on the machine, in every repository, and `git attributed uninstall --everywhere` removes them all.
 
+## Browse recent commits
+
+```bash
+git attributed ledger
+git attributed ledger --limit 100 --filter attributed --harness codex
+git attributed ledger --commit HEAD~3 --plain
+```
+
+The [ledger](docs/git.mdx#browse-commit-attribution) shows how many of the last 50 first-parent commits have attributed additions. Press **Tab** to cycle through all, attributed, and unattributed commits. Use **/** to search, **Enter** to inspect the AI and human line counts by commit, **Esc** to go back, and **q** to quit. Details also break down AI lines by model and harness. Commits without notes stay visible with unknown counts.
+
+The viewer is optional. The first `ledger` invocation for each release uses `curl` to download the matching viewer from GitHub, verifies its SHA-256, and caches it for your user. Setup and hooks never install it.
+
 ## Merges on GitHub, with nothing installed on GitHub
 
 GitHub runs no hooks when it squashes, rebases, or merges a pull request, so the commits it creates have no note. Comparable tools fix that on the server: [Git AI](https://usegitai.com/docs/cli/ci-workflows) and [Agent Blame](https://mesa.dev/blog/agentblame-deep-dive) each add a GitHub Actions workflow to every repository, which runs on merge and pushes rewritten notes, and Git AI's needs `contents: write`.
@@ -74,6 +86,8 @@ go test ./...
 go build -o git-attributed ./cmd/git-attributed && ATTRIBUTED_BIN=./git-attributed bash scripts/smoke.sh
 zizmor .
 ```
+
+To try the viewer from source, build both commands with `go build -o ./ ./cmd/...` and run `GIT_ATTRIBUTED_LEDGER="$PWD/git-attributed-ledger" ./git-attributed ledger`.
 
 [`e2e/`](e2e/README.md) runs pinned Codex and Copilot releases against a canned local model and checks the attribution of every line.
 

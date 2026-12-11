@@ -22,6 +22,25 @@ Attributed stores everything in your repository with ordinary Git objects, refs,
 
 A note contains repository paths, line ranges, agent and model names, human identity tokens, session identifiers, timestamps, per-session line counts, and blob IDs. It never contains prompts or transcripts. [How capture works](/capture) shows a full note.
 
+## Browse commit attribution
+
+```bash
+git attributed ledger
+git attributed ledger --limit 100 --filter unattributed
+git attributed ledger --author ada --harness codex --model gpt
+git attributed ledger --commit HEAD~3 --plain
+```
+
+The ledger opens the last 50 commits on the first-parent history of `HEAD`. The coverage figure always refers to the whole window, even when you filter the list. A commit counts as attributed if at least one added line has AI or human attribution. A missing, invalid, or unreadable note leaves the split unknown. A commit with no added text lines also falls under **unattributed**.
+
+Use the arrow keys or **j** and **k** to move. **Tab** cycles through all, attributed, and unattributed commits. Press **/** to search by commit ID, subject, author, model, or harness. **Enter** accepts the search or opens the selected commit. **Esc** returns to the list or clears filters. **q** quits.
+
+Each split counts only lines added against the first parent, including replacements. A root commit starts from an empty tree. Human counts include human edits to AI lines. The model and harness tables show AI lines and those human edits separately. Untracked lines and additions missing from a note belong to neither side. The viewer reads local notes without fetching or writing them.
+
+Use `--limit` to change the window and `--filter all|attributed|unattributed` to choose the initial view. The text filters and `--search` match case-insensitive substrings. Combining `--harness` with `--model` selects commits where the pair occurred together. Use `--commit REV` to inspect any local commit directly. Redirecting input or output selects the same text view as `--plain`.
+
+The first run per version uses `curl` to fetch the matching macOS or Linux viewer and `checksums.txt` from the GitHub release. Attributed checks the archive's SHA-256 before installing the executable under `git-attributed/ledger` in your user cache. To use a local viewer without downloading anything, set `GIT_ATTRIBUTED_LEDGER` to its absolute path. Help works offline.
+
 ## Hooks it installs
 
 Setup adds a marked block to each Git hook below. Your own code in the same hook file keeps running. When the block changes an existing hook, the previous version is saved beside it as `<hook>.git-attributed.bak`.

@@ -3,6 +3,8 @@
 
 # Build artifacts
 /git-attributed
+/git-attributed-ledger
+/cmd/git-attributed-ledger/THIRD_PARTY_LICENSES
 dist/
 
 # Python bytecode from maintainer tools

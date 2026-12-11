@@ -63,9 +63,32 @@ STAGED="$(dirname "$(readlink "$LINK")")"
 for file in LICENSE LICENSE.upstream; do
   [ -f "$STAGED/$file" ] || fail "$file missing from $STAGED"
 done
+[ ! -e "$STAGED/git-attributed-ledger" ] || fail "the viewer shipped inside the main archive"
+
+step "install the separate ledger archive on demand, then run offline"
+git init --quiet "$WORK/repo"
+mkdir "$WORK/bin" "$WORK/home"
+# Stand in for the release transport without exposing a download URL override.
+cat > "$WORK/bin/curl" <<'EOF'
+#!/bin/sh
+for url do :; done
+case "$url" in
+  "https://github.com/amichne/attributed/releases/download/$TAG/"*) cat "$DIST/${url##*/}" ;;
+  *) exit 1 ;;
+esac
+EOF
+chmod +x "$WORK/bin/curl"
+(
+  cd "$WORK/repo"
+  export HOME="$WORK/home" XDG_CACHE_HOME="$WORK/home/cache" PATH="$WORK/bin:$PATH"
+  export TAG DIST="$WORK/src/dist"
+  unset GIT_ATTRIBUTED_LEDGER
+  "$LINK" ledger --plain | grep -q 'No commits yet' || fail "first ledger run"
+  printf '#!/bin/sh\nexit 1\n' > "$WORK/bin/curl"
+  "$LINK" ledger --plain | grep -q 'No commits yet' || fail "cached ledger run"
+)
 
 step "hooks record the stable bin/ link"
-git init --quiet "$WORK/repo"
 # install-hooks records the repository in the hook ledger; keep that out of
 # the real one.
 (cd "$WORK/repo" && PATH="$(dirname "$LINK"):$PATH" XDG_STATE_HOME="$WORK/state" \

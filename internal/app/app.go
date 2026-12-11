@@ -18,6 +18,7 @@ import (
 
 	"github.com/amichne/attributed"
 	"github.com/amichne/attributed/internal/gitcmd"
+	"github.com/amichne/attributed/internal/ledgercmd"
 	"github.com/amichne/attributed/internal/model"
 	"github.com/amichne/attributed/internal/version"
 )
@@ -94,6 +95,12 @@ func commands() []*command {
 				"The file argument resolves against the working directory first, then\n" +
 				"the repository root.",
 			run: runBlame,
+		},
+		{
+			name:  "ledger",
+			short: "browse commit attribution in the optional terminal viewer",
+			usage: ledgercmd.Usage,
+			run:   runLedger,
 		},
 		{
 			name:  "status",

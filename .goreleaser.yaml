@@ -4,8 +4,13 @@ version: 2
 
 project_name: git-attributed
 
+before:
+  hooks:
+    - bash scripts/ledger-licenses.sh
+
 builds:
-  - id: git-attributed
+  - &cli
+    id: git-attributed
     main: ./cmd/git-attributed
     binary: git-attributed
     env:
@@ -23,8 +28,14 @@ builds:
       - -s -w -X github.com/amichne/attributed/internal/version.Version={{ .Tag }}
     mod_timestamp: "{{ .CommitTimestamp }}"
 
+  - <<: *cli
+    id: git-attributed-ledger
+    main: ./cmd/git-attributed-ledger
+    binary: git-attributed-ledger
+
 archives:
   - id: git-attributed
+    ids: [git-attributed]
     formats:
       - tar.gz
     name_template: "{{ .ProjectName }}_{{ .Tag }}_{{ .Os }}_{{ .Arch }}"
@@ -43,6 +54,19 @@ archives:
       - src: LICENSE.upstream
         info: *bundled
       - src: README.md
+        info: *bundled
+
+  - id: git-attributed-ledger
+    ids: [git-attributed-ledger]
+    formats: [tar.gz]
+    name_template: "git-attributed-ledger_{{ .Tag }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - src: LICENSE
+        info: *bundled
+      - src: LICENSE.upstream
+        info: *bundled
+      - src: cmd/git-attributed-ledger/THIRD_PARTY_LICENSES
+        strip_parent: true
         info: *bundled
 
 checksum:
