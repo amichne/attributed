@@ -63,6 +63,51 @@ jobs:
       - name: Smoke
         run: ATTRIBUTED_BIN="$RUNNER_TEMP/git-attributed" bash scripts/smoke.sh
 
+  agents:
+    name: Agents end to end on ${{ matrix.os }}
+    # Pinned Codex and Copilot releases from e2e/package-lock.json, driven
+    # against a canned model on 127.0.0.1. No credentials and no model service.
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-latest
+          - macos-latest
+    runs-on: ${{ matrix.os }}
+    env:
+      CGO_ENABLED: '0'
+      GOTOOLCHAIN: local
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24.24.0'
+
+      - name: Install pinned agent packages
+        working-directory: e2e
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Typecheck
+        working-directory: e2e
+        run: npm run typecheck
+
+      - name: Build
+        run: go build -trimpath -o "$RUNNER_TEMP/git-attributed" ./cmd/git-attributed
+
+      - name: Agents end to end
+        working-directory: e2e
+        run: ATTRIBUTED_BIN="$RUNNER_TEMP/git-attributed" npm test
+
   tools:
     name: Python tools and projection
     runs-on: ubuntu-latest

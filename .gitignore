@@ -25,3 +25,6 @@ coverage*.out
 
 # Playwright MCP browser session artifacts
 .playwright-mcp/
+
+# Agent end-to-end dependencies, installed by npm ci in e2e/
+node_modules/

@@ -1,0 +1,23 @@
+{
+  "name": "attributed-agent-e2e",
+  "private": true,
+  "description": "Drives pinned Codex and Copilot releases against a canned local model and checks the line attribution git-attributed records.",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=24.11.0"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p .",
+    "test": "node --test --test-concurrency=1 --test-timeout=300000 test/*.test.ts"
+  },
+  "dependencies": {
+    "@github/copilot-sdk": "1.0.34",
+    "@openai/codex": "0.177.1",
+    "@openai/codex-sdk": "0.177.1"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.5",
+    "typescript": "7.0.2"
+  }
+}
