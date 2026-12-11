@@ -844,7 +844,7 @@ func TestShellEventIdentifier(t *testing.T) {
 
 func TestShellEventValidationBranches(t *testing.T) {
 	t.Parallel()
-	if _, _, err := shellEvent("agent", model.Author("other"), "", "", ""); err == nil {
+	if _, _, err := shellEvent("agent", model.Author("other"), SessionDir{}, "", "", ""); err == nil {
 		t.Fatal("shellEvent accepted an invalid author")
 	}
 	tests := []struct {

@@ -29,6 +29,28 @@ type Event struct {
 	// CopilotSessionID names the Copilot CLI session whose events log can
 	// name the model, because Copilot hook input carries none.
 	CopilotSessionID string
+	// SessionDir is the directory the agent session works in. The
+	// checkpoint records into the repository that holds it, because an agent
+	// can run hooks from another folder, such as a plugin's.
+	SessionDir SessionDir
+}
+
+// SessionDir is the directory an agent session works in, as its hook input
+// names it. The zero value means the input named none.
+type SessionDir struct{ path string }
+
+// sessionDirOf parses the cwd of a hook input. Only an absolute path names a
+// directory; an empty or relative cwd names none.
+func sessionDirOf(cwd string) SessionDir {
+	if !filepath.IsAbs(cwd) {
+		return SessionDir{}
+	}
+	return SessionDir{path: filepath.Clean(cwd)}
+}
+
+// Path returns the directory and whether the hook input named one.
+func (dir SessionDir) Path() (string, bool) {
+	return dir.path, dir.path != ""
 }
 
 // FallbackModel marks AI attribution without a known model.
@@ -194,7 +216,7 @@ func toolShellEvent(agent string, explicit model.Author, payload *toolHookPayloa
 		payload.ToolUseID, payload.ToolUseIDCamel,
 		payload.ToolCallID, payload.ToolCallIDCamel,
 	)
-	event, handled, err := shellEvent(agent, explicit,
+	event, handled, err := shellEvent(agent, explicit, SessionDir{},
 		firstValue(payload.Model, payload.ModelName, payload.ModelNameCamel),
 		firstValue(payload.SessionID, payload.SessionIDCamel, payload.ConversationID), eventID)
 	if err == nil && handled {
@@ -420,7 +442,7 @@ func parsePortableHook(agent string, explicit model.Author, data []byte) (Event,
 		payload.ToolCallID, payload.ToolCallIDCamel,
 	)
 	if shell {
-		return shellEvent(agent, explicit, modelName, session, eventID)
+		return shellEvent(agent, explicit, SessionDir{}, modelName, session, eventID)
 	}
 	if readOnlyOperation(payload.HookEventName) ||
 		readOnlyOperation(payload.HookEventNameCamel) ||
@@ -522,7 +544,7 @@ func parsePortableHook(agent string, explicit model.Author, data []byte) (Event,
 	return event, true, nil
 }
 
-func shellEvent(agent string, explicit model.Author, modelName, session, eventID string) (Event, bool, error) {
+func shellEvent(agent string, explicit model.Author, dir SessionDir, modelName, session, eventID string) (Event, bool, error) {
 	if explicit != model.AuthorHuman && explicit != model.AuthorAI {
 		return Event{}, false, errors.New("explicit type must be human or ai")
 	}
@@ -530,9 +552,10 @@ func shellEvent(agent string, explicit model.Author, modelName, session, eventID
 		return Event{}, false, err
 	}
 	event := Event{
-		Kind:    model.CheckpointKindShellPre,
-		Type:    explicit,
-		EventID: eventID,
+		Kind:       model.CheckpointKindShellPre,
+		Type:       explicit,
+		EventID:    eventID,
+		SessionDir: dir,
 	}
 	if explicit == model.AuthorAI {
 		if modelName == "" {

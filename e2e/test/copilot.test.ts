@@ -5,12 +5,12 @@ import assert from "node:assert/strict";
 import path from "node:path";
 import { test } from "node:test";
 
-import { CopilotClient, type CopilotSession, approveAll } from "@github/copilot-sdk";
+import { CopilotClient, type CopilotSession, type SessionConfig, approveAll } from "@github/copilot-sdk";
 
 import { runScenario, type Driver } from "../src/harness.ts";
 import type { TurnScript } from "../src/model-server.ts";
 import { manifestField } from "../src/packages.ts";
-import type { Sandbox } from "../src/sandbox.ts";
+import type { ChildEnv, Sandbox } from "../src/sandbox.ts";
 import {
   agentTaggedLine,
   expectedBlame,
@@ -52,8 +52,41 @@ const copilotScript = (sandbox: Sandbox): readonly TurnScript[] => {
   ];
 };
 
-/** Drives one Copilot SDK session; `discovery` is the host's enableConfigDiscovery choice. */
-function copilotDriver(discovery: boolean): Driver {
+/**
+ * How the application hosting the session configures hook loading:
+ * - `default`: the SDK's defaults, which load no hook files.
+ * - `config-discovery`: `enableConfigDiscovery: true`, which loads the user's
+ *   Copilot configuration the way the Copilot CLI does.
+ * - `hook-directories`: `hookDirectories` naming the user hooks folder that
+ *   `git attributed setup` writes, with discovery left off.
+ */
+type HookLoading = "default" | "config-discovery" | "hook-directories";
+
+/**
+ * The user hooks folder, found the way the Copilot runtime and
+ * `git attributed setup` find it: COPILOT_HOME when absolute, else ~/.copilot.
+ */
+function copilotHooksFolder(env: ChildEnv): string {
+  const copilotHome = env["COPILOT_HOME"];
+  if (copilotHome !== undefined && path.isAbsolute(copilotHome)) return path.join(copilotHome, "hooks");
+  const home = env["HOME"];
+  if (home === undefined || home === "") throw new Error("MISSING_ENV: neither COPILOT_HOME nor HOME is set for the Copilot runtime");
+  return path.join(home, ".copilot", "hooks");
+}
+
+function hookLoadingOptions(loading: HookLoading, env: ChildEnv): Pick<SessionConfig, "enableConfigDiscovery" | "hookDirectories"> {
+  switch (loading) {
+    case "default":
+      return {};
+    case "config-discovery":
+      return { enableConfigDiscovery: true };
+    case "hook-directories":
+      return { hookDirectories: [copilotHooksFolder(env)] };
+  }
+}
+
+/** Drives one Copilot SDK session, loading hooks as `loading` says. */
+function copilotDriver(loading: HookLoading): Driver {
   let client: CopilotClient | undefined;
   let session: CopilotSession | undefined;
   return {
@@ -64,7 +97,7 @@ function copilotDriver(discovery: boolean): Driver {
         provider: { type: "openai", baseUrl: model.baseUrl, apiKey: "canned", wireApi: "completions" },
         onPermissionRequest: approveAll,
         workingDirectory: sandbox.repo,
-        enableConfigDiscovery: discovery,
+        ...hookLoadingOptions(loading, sandbox.env),
       });
       session = opened;
       return {
@@ -88,7 +121,15 @@ function copilotDriver(discovery: boolean): Driver {
 const runtime = `copilot-sdk ${manifestField("@github/copilot-sdk", "version")} (runtime ${manifestField("@github/copilot-sdk", "copilotCliVersion")})`;
 
 test(`${runtime} with config discovery attributes each line to its author`, async () => {
-  const result = await runScenario(copilotScript, copilotDriver(true));
+  const result = await runScenario(copilotScript, copilotDriver("config-discovery"));
+  assert.deepEqual(result.blame, expectedBlame({ agent: "copilot", model: copilotModel, session: result.session }));
+});
+
+// With discovery off, naming the hooks folder that `git attributed setup`
+// writes is enough: the runtime runs those hooks and nothing else of the
+// user's configuration.
+test(`${runtime} with the setup hooks folder in hookDirectories attributes each line to its author`, async () => {
+  const result = await runScenario(copilotScript, copilotDriver("hook-directories"));
   assert.deepEqual(result.blame, expectedBlame({ agent: "copilot", model: copilotModel, session: result.session }));
 });
 
@@ -97,6 +138,6 @@ test(`${runtime} with config discovery attributes each line to its author`, asyn
 // unless it opts in. This pins that behavior: if a release starts running
 // installed hooks by default, this test fails and the docs need updating.
 test(`${runtime} with default options runs no installed hooks`, async () => {
-  const result = await runScenario(copilotScript, copilotDriver(false));
+  const result = await runScenario(copilotScript, copilotDriver("default"));
   assert.deepEqual(result.blame, expectedWithoutHooks());
 });

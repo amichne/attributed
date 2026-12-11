@@ -51,7 +51,7 @@ func parseCodex(explicit model.Author, data []byte) (Event, bool, error) {
 		return Event{}, false, fmt.Errorf("decode codex hook input: %w", err)
 	}
 	if payload.ToolName == "Bash" || isMCPTool(payload.ToolName) {
-		event, handled, err := shellEvent("codex", explicit, payload.Model, payload.SessionID, payload.ToolUseID)
+		event, handled, err := shellEvent("codex", explicit, sessionDirOf(payload.Cwd), payload.Model, payload.SessionID, payload.ToolUseID)
 		if err == nil && handled {
 			event.TranscriptPath = payload.TranscriptPath
 		}
@@ -73,7 +73,8 @@ func parseCodex(explicit model.Author, data []byte) (Event, bool, error) {
 		return Event{}, false, err
 	}
 	return editEvent("codex", explicit, editFacts{
-		paths:          resolveAgainst(payload.Cwd, paths),
+		paths:          paths,
+		dir:            sessionDirOf(payload.Cwd),
 		model:          payload.Model,
 		session:        payload.SessionID,
 		eventID:        payload.ToolUseID,
@@ -117,9 +118,10 @@ func withCopilotSession(event Event, sessionID string) Event {
 
 func copilotEvent(explicit model.Author, payload copilotPayload) (Event, bool, error) {
 	tool := strings.ToLower(payload.ToolName)
+	dir := sessionDirOf(payload.Cwd)
 	switch tool {
 	case "bash", "powershell":
-		return shellEvent("copilot", explicit, "", payload.SessionID, payload.ToolCallID)
+		return shellEvent("copilot", explicit, dir, "", payload.SessionID, payload.ToolCallID)
 	case "apply_patch":
 		patch, err := copilotPatch(payload.ToolArgs)
 		if err != nil {
@@ -130,7 +132,7 @@ func copilotEvent(explicit model.Author, payload copilotPayload) (Event, bool, e
 			return Event{}, false, err
 		}
 		return editEvent("copilot", explicit, editFacts{
-			paths: resolveAgainst(payload.Cwd, paths), session: payload.SessionID, eventID: payload.ToolCallID,
+			paths: paths, dir: dir, session: payload.SessionID, eventID: payload.ToolCallID,
 		})
 	case "create", "edit", "write", "str_replace_editor":
 		var input fileArguments
@@ -142,7 +144,7 @@ func copilotEvent(explicit model.Author, payload copilotPayload) (Event, bool, e
 			return Event{}, false, fmt.Errorf("copilot %s arguments contain no file path", tool)
 		}
 		return editEvent("copilot", explicit, editFacts{
-			paths: resolveAgainst(payload.Cwd, []string{path}), session: payload.SessionID, eventID: payload.ToolCallID,
+			paths: []string{path}, dir: dir, session: payload.SessionID, eventID: payload.ToolCallID,
 		})
 	default:
 		return Event{}, false, nil
@@ -198,6 +200,7 @@ func parseDevin(explicit model.Author, data []byte) (Event, bool, error) {
 		return Event{}, false, fmt.Errorf("decode devin hook input: %w", err)
 	}
 	facts := editFacts{
+		dir:            sessionDirOf(payload.Cwd),
 		model:          payload.Model,
 		session:        payload.SessionID,
 		eventID:        payload.ToolUseID,
@@ -205,7 +208,7 @@ func parseDevin(explicit model.Author, data []byte) (Event, bool, error) {
 	}
 	switch payload.ToolName {
 	case "exec":
-		event, handled, err := shellEvent("devin", explicit, payload.Model, payload.SessionID, payload.ToolUseID)
+		event, handled, err := shellEvent("devin", explicit, facts.dir, payload.Model, payload.SessionID, payload.ToolUseID)
 		if err == nil && handled {
 			event.TranscriptPath = payload.TranscriptPath
 		}
@@ -223,7 +226,7 @@ func parseDevin(explicit model.Author, data []byte) (Event, bool, error) {
 		if err != nil {
 			return Event{}, false, err
 		}
-		facts.paths = resolveAgainst(payload.Cwd, paths)
+		facts.paths = paths
 		return editEvent("devin", explicit, facts)
 	case "edit", "write", "notebook_edit":
 		var input fileArguments
@@ -234,7 +237,7 @@ func parseDevin(explicit model.Author, data []byte) (Event, bool, error) {
 		if path == "" {
 			return Event{}, false, fmt.Errorf("devin %s input contains no file path", payload.ToolName)
 		}
-		facts.paths = resolveAgainst(payload.Cwd, []string{path})
+		facts.paths = []string{path}
 		return editEvent("devin", explicit, facts)
 	default:
 		return Event{}, false, nil
@@ -274,8 +277,10 @@ func decodeToolArguments(raw json.RawMessage, target any) error {
 }
 
 // editFacts are the parts of an edit event an agent payload supplies.
+// Relative paths resolve against dir.
 type editFacts struct {
 	paths          []string
+	dir            SessionDir
 	model          string
 	session        string
 	eventID        string
@@ -284,7 +289,7 @@ type editFacts struct {
 
 // editEvent builds and validates one edit checkpoint for agent.
 func editEvent(agent string, explicit model.Author, facts editFacts) (Event, bool, error) {
-	paths := uniquePaths(facts.paths)
+	paths := uniquePaths(resolveAgainst(facts.dir, facts.paths))
 	if len(paths) == 0 {
 		return Event{}, false, errors.New("hook input contains no usable file path")
 	}
@@ -294,6 +299,7 @@ func editEvent(agent string, explicit model.Author, facts editFacts) (Event, boo
 		Paths:          paths,
 		EventID:        facts.eventID,
 		TranscriptPath: facts.transcriptPath,
+		SessionDir:     facts.dir,
 	}
 	if explicit != model.AuthorAI {
 		return event, true, nil
@@ -312,8 +318,9 @@ func editEvent(agent string, explicit model.Author, facts editFacts) (Event, boo
 // resolveAgainst makes relative paths absolute against the agent's working
 // directory. Agents report patch paths relative to their session directory,
 // which can be a subdirectory of the repository.
-func resolveAgainst(cwd string, paths []string) []string {
-	if cwd == "" || !filepath.IsAbs(cwd) {
+func resolveAgainst(dir SessionDir, paths []string) []string {
+	cwd, named := dir.Path()
+	if !named {
 		return paths
 	}
 	resolved := make([]string, 0, len(paths))

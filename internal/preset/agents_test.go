@@ -56,7 +56,8 @@ func TestParseCapturedCodexHooks(t *testing.T) {
 		name: "apply_patch add, before", preset: "codex", author: model.AuthorHuman,
 		payload: captured(t, "codex-apply-patch-add-pre.json"),
 		want: Event{
-			Kind: model.CheckpointKindEdit, Type: model.AuthorHuman,
+			SessionDir: sessionDirOf("/workspace/repo"),
+			Kind:       model.CheckpointKindEdit, Type: model.AuthorHuman,
 			Paths:   []string{"/workspace/repo/hello.txt"},
 			EventID: "exec-4a451f66-b830-42cb-9ada-de212779eea6", TranscriptPath: transcript,
 		},
@@ -64,7 +65,8 @@ func TestParseCapturedCodexHooks(t *testing.T) {
 		name: "apply_patch update, after", preset: "codex", author: model.AuthorAI,
 		payload: captured(t, "codex-apply-patch-update-post.json"),
 		want: Event{
-			Kind: model.CheckpointKindEdit, Type: model.AuthorAI,
+			SessionDir: sessionDirOf("/workspace/repo"),
+			Kind:       model.CheckpointKindEdit, Type: model.AuthorAI,
 			Agent: "codex", Model: "gpt-6.2-sol", Session: session,
 			Paths:   []string{"/workspace/repo/hello.txt"},
 			EventID: "exec-7cc748ce-a976-49df-8440-f9a2f288a5d2", TranscriptPath: transcript,
@@ -73,7 +75,8 @@ func TestParseCapturedCodexHooks(t *testing.T) {
 		name: "Bash, after", preset: "codex", author: model.AuthorAI,
 		payload: captured(t, "codex-bash-post.json"),
 		want: Event{
-			Kind: model.CheckpointKindShellPost, Type: model.AuthorAI,
+			SessionDir: sessionDirOf("/workspace/repo"),
+			Kind:       model.CheckpointKindShellPost, Type: model.AuthorAI,
 			Agent: "codex", Model: "gpt-6.2-sol", Session: session,
 			EventID: "exec-4aa6affc-92de-49ba-8401-472b23e60c26", TranscriptPath: transcript,
 		},
@@ -100,7 +103,8 @@ func TestParseCapturedCopilotHooks(t *testing.T) {
 		name: "apply_patch with a bare patch string, after", preset: "copilot", author: model.AuthorAI,
 		payload: captured(t, "copilot-apply-patch-pre.json"),
 		want: Event{
-			Kind: model.CheckpointKindEdit, Type: model.AuthorAI,
+			SessionDir: sessionDirOf("/workspace/repo"),
+			Kind:       model.CheckpointKindEdit, Type: model.AuthorAI,
 			Agent: "copilot", Model: FallbackModel, Session: session,
 			Paths:            []string{"/workspace/repo/hello.txt"},
 			EventID:          "custom_call_x072qHqob0ZBgC645YSAujN6",
@@ -110,7 +114,8 @@ func TestParseCapturedCopilotHooks(t *testing.T) {
 		name: "bash, after", preset: "copilot", author: model.AuthorAI,
 		payload: captured(t, "copilot-bash-post.json"),
 		want: Event{
-			Kind: model.CheckpointKindShellPost, Type: model.AuthorAI,
+			SessionDir: sessionDirOf("/workspace/repo"),
+			Kind:       model.CheckpointKindShellPost, Type: model.AuthorAI,
 			Agent: "copilot", Model: FallbackModel, Session: session,
 			EventID:          "call_6yNn6L2Dtt0qHBv6ZV2O6msi",
 			CopilotSessionID: session,
@@ -119,7 +124,8 @@ func TestParseCapturedCopilotHooks(t *testing.T) {
 		name: "bash, before", preset: "copilot", author: model.AuthorHuman,
 		payload: captured(t, "copilot-bash-post.json"),
 		want: Event{
-			Kind: model.CheckpointKindShellPre, Type: model.AuthorHuman,
+			SessionDir: sessionDirOf("/workspace/repo"),
+			Kind:       model.CheckpointKindShellPre, Type: model.AuthorHuman,
 			EventID: "call_6yNn6L2Dtt0qHBv6ZV2O6msi",
 		},
 	}} {
@@ -136,14 +142,16 @@ func TestParseCopilotFileTools(t *testing.T) {
 		name: "create with path", preset: "copilot", author: model.AuthorHuman,
 		payload: `{"sessionId":"s","cwd":"/workspace/repo/sub","toolCallId":"c1","toolName":"create","toolArgs":{"path":"notes.md","file_text":"x"}}`,
 		want: Event{
-			Kind: model.CheckpointKindEdit, Type: model.AuthorHuman,
+			SessionDir: sessionDirOf("/workspace/repo/sub"),
+			Kind:       model.CheckpointKindEdit, Type: model.AuthorHuman,
 			Paths: []string{"/workspace/repo/sub/notes.md"}, EventID: "c1",
 		},
 	}, {
 		name: "edit with an encoded argument object", preset: "copilot", author: model.AuthorHuman,
 		payload: `{"sessionId":"s","cwd":"/workspace/repo","toolCallId":"c2","toolName":"edit","toolArgs":"{\"path\":\"/workspace/repo/a.go\"}"}`,
 		want: Event{
-			Kind: model.CheckpointKindEdit, Type: model.AuthorHuman,
+			SessionDir: sessionDirOf("/workspace/repo"),
+			Kind:       model.CheckpointKindEdit, Type: model.AuthorHuman,
 			Paths: []string{"/workspace/repo/a.go"}, EventID: "c2",
 		},
 	}, {
@@ -189,7 +197,8 @@ func TestParseDevinHooks(t *testing.T) {
 		name: "apply_patch", preset: "devin", author: model.AuthorHuman,
 		payload: `{"hook_event_name":"PreToolUse","tool_name":"apply_patch","tool_input":{"patch":"*** Begin Patch\n*** Update File: a.go\n*** End Patch"},"cwd":"/workspace/repo","session_id":"3f8d1c2a"}`,
 		want: Event{
-			Kind: model.CheckpointKindEdit, Type: model.AuthorHuman,
+			SessionDir: sessionDirOf("/workspace/repo"),
+			Kind:       model.CheckpointKindEdit, Type: model.AuthorHuman,
 			Paths: []string{"/workspace/repo/a.go"},
 		},
 	}, {

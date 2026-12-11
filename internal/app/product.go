@@ -54,7 +54,7 @@ func captureCheckpoint(env *Env, command *command, parsed checkpointArgs) (int, 
 	if parseErr == nil && !handled {
 		return ExitSuccess, nil
 	}
-	repo, err := discoverForEnv(env)
+	repo, err := discoverForSession(env, event.SessionDir)
 	if err != nil {
 		if gitcmd.IsNotRepository(err) {
 			return ExitSuccess, nil
@@ -439,6 +439,35 @@ func parseJSONFlag(args []string) (bool, []string, error) {
 		}
 	}
 	return jsonOutput, rest, nil
+}
+
+// discoverForSession finds the repository of the agent session's directory
+// when the hook input names one, and of the process's directory otherwise.
+func discoverForSession(env *Env, dir preset.SessionDir) (*gitcmd.Repo, error) {
+	path, named := dir.Path()
+	if !named {
+		return discoverForEnv(env)
+	}
+	repo, err := gitcmd.Discover(path)
+	if err != nil {
+		return nil, &sessionDirError{dir: path, err: err}
+	}
+	return repo, nil
+}
+
+// sessionDirError is a failure to find the repository of the session
+// directory a hook input names. It keeps the Git failure for errors.As.
+type sessionDirError struct {
+	dir string
+	err error
+}
+
+func (err *sessionDirError) Error() string {
+	return fmt.Sprintf("find the repository of the hook input's cwd %q: %v", err.dir, err.err)
+}
+
+func (err *sessionDirError) Unwrap() error {
+	return err.err
 }
 
 func discoverForEnv(env *Env) (*gitcmd.Repo, error) {
