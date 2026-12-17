@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.9.1](https://github.com/amichne/attributed/compare/v0.9.0...v0.9.1) (2026-12-17)
+
+
+### Bug Fixes
+
+* avoid per-commit Git calls during amend and rebase ([#66](https://github.com/amichne/attributed/issues/66)) ([000194e](https://github.com/amichne/attributed/commit/000194e5d505b40f6a4551c25b2756d565780e98))
+* avoid per-commit Git calls when remapping rewrite history ([000194e](https://github.com/amichne/attributed/commit/000194e5d505b40f6a4551c25b2756d565780e98))
+
 ## [0.9.0](https://github.com/amichne/attributed/compare/v0.8.2...v0.9.0) (2026-12-11)
 
 
