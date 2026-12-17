@@ -1450,6 +1450,26 @@ func (repo *Repo) FirstParentHistory(start string) ([]string, error) {
 	return commits, nil
 }
 
+// WalkFirstParents visits start and its first parents newest first. A visit
+// error stops the single rev-list process and returns that error.
+func (repo *Repo) WalkFirstParents(start string, visit func(string) error) error {
+	if !model.ValidObjectID(start) {
+		return errors.New("invalid start commit object ID")
+	}
+	first := true
+	err := repo.streamRecords("read first-parent history", '\n', func(commit string) error {
+		if !model.ValidObjectID(commit) || first && commit != start {
+			return errors.New("git returned invalid history object ID")
+		}
+		first = false
+		return visit(commit)
+	}, "rev-list", "--first-parent", start)
+	if err == nil && first {
+		return errors.New("git returned empty history for a commit")
+	}
+	return err
+}
+
 // ConfigPath returns a local Git config path value.
 func (repo *Repo) ConfigPath(key string) (string, bool, error) {
 	out, err := repo.run("read git config", nil, "config", "--local", "--path", "--get", key)
