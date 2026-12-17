@@ -86,6 +86,9 @@ type RewriteResult struct {
 	Warnings []string
 }
 
+type completedTargets map[string]bool
+type blockedTargets map[string]bool
+
 // HandlePostRewrite reprojects attribution notes after rebase or amend.
 func HandlePostRewrite(repo *gitcmd.Repo, input io.Reader) (RewriteResult, error) {
 	if repo == nil {
@@ -122,8 +125,8 @@ func applyRewriteMapping(repo *gitcmd.Repo, mapping rewrite.Mapping) (RewriteRes
 	if err != nil {
 		return RewriteResult{}, err
 	}
-	completed := make(map[string]bool)
-	blocked := make(map[string]bool)
+	completed := make(completedTargets)
+	blocked := make(blockedTargets)
 	result, err := reprojectNotes(repo, mapping, completed, blocked)
 	if err != nil {
 		return RewriteResult{}, err
@@ -138,7 +141,8 @@ func applyRewriteMapping(repo *gitcmd.Repo, mapping rewrite.Mapping) (RewriteRes
 func reprojectNotes(
 	repo *gitcmd.Repo,
 	mapping rewrite.Mapping,
-	completed, blocked map[string]bool,
+	completed completedTargets,
+	blocked blockedTargets,
 ) (RewriteResult, error) {
 	defer repo.StartBatch()()
 	var err error
@@ -446,93 +450,35 @@ func remapRewriteState(
 	dataStore store.Store,
 	state model.State,
 	result RewriteResult,
-	completed, blocked map[string]bool,
+	completed completedTargets,
+	blocked blockedTargets,
 ) (RewriteResult, error) {
 	originalState := state
-	originalBoundary := state.LastAnnotatedCommit
-	originalPendingBase := state.Pending.BaseCommit
-	blockedBoundary := false
-	boundaryRemapped := false
-	if target, ok := mapping.Remap(originalBoundary); ok {
-		blockedBoundary = blocked[target]
-		switch {
-		case isZero(target):
-			parent, parentErr := repo.Parent(originalBoundary)
-			if parentErr != nil {
-				return RewriteResult{}, parentErr
-			}
-			state.LastAnnotatedCommit = parent
-			state.Pending.BaseCommit = parent
-		case completed[target] && !blocked[target]:
-			state.LastAnnotatedCommit = target
-			state.Pending.BaseCommit = target
-			boundaryRemapped = true
-		}
-	}
-	if state.LastAnnotatedCommit != "" && !blockedBoundary && !boundaryRemapped {
-		remapped, found, err := remapThroughAncestors(repo, state.LastAnnotatedCommit, mapping, completed, blocked)
-		if err != nil {
-			return RewriteResult{}, err
-		}
-		if found {
-			state.LastAnnotatedCommit = remapped
-			state.Pending.BaseCommit = remapped
-		}
-	}
 	head, err := repo.Head()
 	if err != nil {
 		return RewriteResult{}, err
 	}
-	boundaryCleared := false
-	headRewritten := false
-	for _, pair := range mapping.Pairs {
-		if pair.New == head && !isZero(pair.New) {
-			headRewritten = true
-			break
+	boundary, err := remappedBoundary(repo, mapping, state, head, completed, blocked)
+	if err != nil {
+		return RewriteResult{}, err
+	}
+	if head != "" && boundary != head && len(mapping.NewOld[head]) != 0 {
+		_, found, noteErr := repo.ReadNote(head)
+		if noteErr != nil {
+			return RewriteResult{}, fmt.Errorf("read rewritten head note %s: %w", head, noteErr)
+		}
+		if !found {
+			// With no note on the rewritten head the next annotation must
+			// initialize from live checkpoint evidence.
+			boundary = ""
+			result.Warnings = append(result.Warnings, fmt.Sprintf(
+				"cleared attribution boundary at rewritten commit %s: no note could be reprojected", head))
 		}
 	}
-	if head != "" && state.LastAnnotatedCommit != head {
-		// A remapped head carries a freshly written note, so it is the
-		// annotated boundary even when several replayed commits separate
-		// it from the previous boundary. Pending files keep their own
-		// remapped base below.
-		if completed[head] && !blocked[head] {
-			state.LastAnnotatedCommit = head
-			if len(state.Pending.Files) == 0 {
-				state.Pending.BaseCommit = head
-			}
-		} else if headRewritten {
-			if _, found, noteErr := repo.ReadNote(head); noteErr != nil {
-				return RewriteResult{}, fmt.Errorf("read rewritten head note %s: %w", head, noteErr)
-			} else if !found {
-				// The rewritten head has no note, for example after a
-				// conflict resolution changed file content beyond what the
-				// source notes can reproject. Leaving any boundary in place
-				// would fail the boundary note check on every later
-				// annotate, so clear it and let the next commit
-				// re-initialize attribution from live checkpoint evidence.
-				state.LastAnnotatedCommit = ""
-				state.Pending.BaseCommit = ""
-				boundaryCleared = true
-				result.Warnings = append(result.Warnings, fmt.Sprintf(
-					"cleared attribution boundary at rewritten commit %s: no note could be reprojected", head))
-			}
-		}
-	}
-	if !boundaryCleared && originalPendingBase != "" && originalPendingBase != originalBoundary {
-		if target, ok := mapping.Remap(originalPendingBase); ok {
-			switch {
-			case isZero(target):
-				parent, parentErr := repo.Parent(originalPendingBase)
-				if parentErr != nil {
-					return RewriteResult{}, parentErr
-				}
-				state.Pending.BaseCommit = parent
-			case completed[target] && !blocked[target]:
-				state.Pending.BaseCommit = target
-			}
-		}
-	}
+	// The store requires one boundary even when a partial commit left
+	// pending snapshots. Their blobs and ranges survive the rewrite.
+	state.LastAnnotatedCommit = boundary
+	state.Pending.BaseCommit = boundary
 	branchRef, _, err := repo.CurrentBranchRef()
 	if err != nil {
 		return RewriteResult{}, err
@@ -832,25 +778,81 @@ func rewrittenPath(
 	return "", false, nil
 }
 
+func remappedBoundary(
+	repo *gitcmd.Repo,
+	mapping rewrite.Mapping,
+	state model.State,
+	head string,
+	completed completedTargets,
+	blocked blockedTargets,
+) (string, error) {
+	// A freshly annotated HEAD wins regardless of the old boundary. During
+	// a rebase post-checkout may have already moved it to the new base.
+	if completed[head] && !blocked[head] {
+		return head, nil
+	}
+	start := state.LastAnnotatedCommit
+	if target, ok := mapping.Remap(start); ok {
+		switch {
+		case isZero(target):
+			parent, err := repo.Parent(start)
+			if err != nil {
+				return "", err
+			}
+			start = parent
+		case blocked[target]:
+			return start, nil
+		case completed[target]:
+			return target, nil
+		}
+	}
+	// An earlier hook may already have applied this rewrite.
+	if start == "" || completed[start] && !blocked[start] {
+		return start, nil
+	}
+	if len(completed) == 0 {
+		// Still reject a corrupt stored boundary without visiting its parents.
+		resolved, err := repo.ResolveCommit(start)
+		if err != nil {
+			return "", err
+		}
+		if resolved != start {
+			return "", fmt.Errorf("rewrite boundary %s is not a full commit ID", start)
+		}
+		return start, nil
+	}
+	target, found, err := remapThroughAncestors(repo, start, mapping, completed, blocked)
+	if err != nil {
+		return "", err
+	}
+	if found {
+		return target, nil
+	}
+	return start, nil
+}
+
 func remapThroughAncestors(
 	repo *gitcmd.Repo,
 	commit string,
 	mapping rewrite.Mapping,
-	completed map[string]bool,
-	blocked map[string]bool,
+	completed completedTargets,
+	blocked blockedTargets,
 ) (string, bool, error) {
-	seen := map[string]bool{}
-	for commit != "" && !seen[commit] {
-		seen[commit] = true
-		if target, ok := mapping.Remap(commit); ok && !isZero(target) &&
+	var remapped string
+	matched := errors.New("found rewritten ancestor")
+	err := repo.WalkFirstParents(commit, func(source string) error {
+		if target, ok := mapping.Remap(source); ok && !isZero(target) &&
 			completed[target] && !blocked[target] {
-			return target, true, nil
+			remapped = target
+			return matched
 		}
-		parent, err := repo.Parent(commit)
-		if err != nil {
-			return "", false, fmt.Errorf("walk rewritten state boundary: %w", err)
-		}
-		commit = parent
+		return nil
+	})
+	if errors.Is(err, matched) {
+		return remapped, true, nil
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("walk rewritten state boundary: %w", err)
 	}
 	return "", false, nil
 }

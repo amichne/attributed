@@ -1,7 +1,9 @@
 package provenance
 
 import (
+	"encoding/json"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -15,6 +17,148 @@ import (
 	"github.com/amichne/attributed/internal/rewrite"
 	"github.com/amichne/attributed/internal/store"
 )
+
+// Count real Git commands during state remapping, separately from the parent
+// reads needed to project each note. A timing threshold depends on the host.
+func traceRevLists(t *testing.T, root string) func() int {
+	t.Helper()
+	dir := t.TempDir()
+	config := filepath.Join(dir, "config")
+	trace := filepath.Join(dir, "events")
+	git(t, root, "config", "--file", config, "trace2.eventTarget", trace)
+	t.Setenv("GIT_CONFIG_GLOBAL", config)
+	return func() int {
+		t.Helper()
+		file, err := os.Open(trace)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer file.Close()
+		decoder := json.NewDecoder(file)
+		commands, walks := 0, 0
+		for decoder.More() {
+			var event struct{ Event, Name string }
+			if err := decoder.Decode(&event); err != nil {
+				t.Fatal(err)
+			}
+			if event.Event == "cmd_name" {
+				commands++
+				if event.Name == "rev-list" {
+					walks++
+				}
+			}
+		}
+		if commands == 0 {
+			t.Fatal("no Git commands recorded")
+		}
+		return walks
+	}
+}
+
+func TestRewriteBoundaryHistory(t *testing.T) {
+	root := testRepo(t)
+	write(t, root, "file.txt", "base\n")
+	base := commit(t, root, "base")
+	git(t, root, "switch", "-c", "side")
+	side := commitWithMessage(t, root, "side")
+	git(t, root, "switch", "main")
+	near := commitWithMessage(t, root, "near")
+	commitWithMessage(t, root, "gap")
+	git(t, root, "merge", "--no-ff", "-m", "merge", "side")
+	boundary := strings.TrimSpace(git(t, root, "rev-parse", "HEAD"))
+	first := commitWithMessage(t, root, "first target")
+	second := commitWithMessage(t, root, "second target")
+	third := commitWithMessage(t, root, "side target")
+	head := commitWithMessage(t, root, "head")
+	repo, err := gitcmd.Discover(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dataStore := store.New(repo.GitDir)
+	pending := model.PendingFile{
+		Blob:   mustBlob(t, repo, base, "file.txt"),
+		Ranges: []model.Range{{Start: 1, End: 1, Attribution: model.Attribution{Author: model.AuthorHuman}}},
+	}
+	replayed, err := rewrite.NewMapping([]rewrite.Pair{{Old: side, New: head}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mapping, err := rewrite.NewMapping([]rewrite.Pair{
+		{Old: base, New: first}, {Old: near, New: second}, {Old: side, New: third},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, start string
+		mapping     rewrite.Mapping
+		completed   completedTargets
+		blocked     blockedTargets
+		want        string
+		walks       int
+	}{
+		{"no projected notes", boundary, mapping, nil, nil, boundary, 0},
+		{"unprojectable head", boundary, replayed, nil, nil, "", 0},
+		{"amend already applied", head, replayed, map[string]bool{head: true}, nil, head, 0},
+		{"rebase onto noted base", boundary, replayed, map[string]bool{head: true}, nil, head, 0},
+		{"completed target", first, mapping, map[string]bool{first: true, second: true}, nil, first, 0},
+		{"nearest first parent", boundary, mapping, map[string]bool{first: true, second: true}, nil, second, 1},
+		{"skip blocked ancestor", boundary, mapping, map[string]bool{first: true}, map[string]bool{second: true}, first, 1},
+		{"ignore second parent", boundary, mapping, map[string]bool{third: true}, nil, boundary, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := model.NewState()
+			state.LastAnnotatedCommit = tc.start
+			state.Pending.BaseCommit = tc.start
+			state.Pending.Files["file.txt"] = pending
+			count := traceRevLists(t, root)
+			if _, err := remapRewriteState(repo, tc.mapping, dataStore, state, RewriteResult{}, tc.completed, tc.blocked); err != nil {
+				t.Fatal(err)
+			}
+			got, err := dataStore.ReadState()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.LastAnnotatedCommit != tc.want || got.Pending.BaseCommit != tc.want {
+				t.Errorf("boundary %q, pending base %q, want both %q", got.LastAnnotatedCommit, got.Pending.BaseCommit, tc.want)
+			}
+			if len(got.Pending.Files) != 1 || !reflect.DeepEqual(got.Pending.Files["file.txt"], pending) {
+				t.Errorf("pending files changed: %+v", got.Pending.Files)
+			}
+			if n := count(); n != tc.walks {
+				t.Errorf("ran git rev-list %d times, want %d", n, tc.walks)
+			}
+		})
+	}
+}
+
+func TestRewriteBoundaryRequiresExactCommit(t *testing.T) {
+	t.Parallel()
+	root := testRepo(t)
+	commitID := commitWithMessage(t, root, "initial")
+	git(t, root, "tag", "-a", "tag", "-m", "tag")
+	tagID := strings.TrimSpace(git(t, root, "rev-parse", "tag"))
+	target := commitWithMessage(t, root, "target")
+	commitWithMessage(t, root, "head")
+	repo, err := gitcmd.Discover(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mapping, err := rewrite.NewMapping([]rewrite.Pair{{Old: commitID, New: target}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, invalid := range []string{tagID, commitID[:12]} {
+		for _, completed := range []completedTargets{{}, {target: true}} {
+			state := model.NewState()
+			state.LastAnnotatedCommit = invalid
+			state.Pending.BaseCommit = invalid
+			if _, err := remapRewriteState(repo, mapping, store.New(repo.GitDir), state, RewriteResult{}, completed, nil); err == nil {
+				t.Errorf("accepted boundary %s with completed targets %v", invalid, completed)
+			}
+		}
+	}
+}
 
 func TestCheckpointLaneBasesReadError(t *testing.T) {
 	t.Parallel()
