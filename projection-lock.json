@@ -1,13 +1,13 @@
 {
   "files": {
     ".factory-plugin/marketplace.json": "4c0056057988ff32388ec81b36f2487f79dcacc1e4b13770b59bc0ba174f619f",
-    "plugins/git-attributed/.factory-plugin/plugin.json": "9f777c1d656895b6d17c6b5fbacffe989c44d5ffe643788cd0a456affdeb711d",
+    "plugins/git-attributed/.factory-plugin/plugin.json": "ab20a1800cd0f5d5bddc9a976b0912c98d21c42b011f62a47ab65660d307623a",
     "plugins/git-attributed/LICENSE": "5739e47ce8e4f54a80975ce5335ab2e56b078e2558d27eab6556650fe032c69a",
     "plugins/git-attributed/README.md": "b86999f667fd14d353e271b98c7687873a9f490bf7419e7a04f7bcdc6aac9c70",
     "plugins/git-attributed/commands/git-attributed-setup.md": "67ce14e0f0527ca333e31f80d497d872f95b5f43448f14e44acbb8a661a1b3ce",
     "plugins/git-attributed/skills/git-attributed/SKILL.md": "3c4a32e4101bd9ea7b596d4416473c1ba25966e3859120b566e46aa7622f6ba8"
   },
   "pkl": "0.33.0",
-  "sourceSha": "da3924362e703aca030fb5e9980b8af4a640e928563ea036a8aac42bb9d78700",
+  "sourceSha": "91010579244ab85624f1911d841aa3b887a4497990469c8a27be84a231f80ef3",
   "version": 1
 }
