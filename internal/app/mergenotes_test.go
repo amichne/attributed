@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"errors"
 	"os"
 	"os/exec"
@@ -123,10 +124,16 @@ func TestMergeNotesCommandConflictHelp(t *testing.T) {
 		name   string
 		remote string
 		fetch  string
+		flags  []string
+		ref    string
 	}{
 		{name: "remote name", remote: "origin", fetch: `"$(git remote get-url --push origin)"`},
 		{name: "url with credentials", remote: "https://user:secret-token@example.invalid/repo.git", fetch: "<push URL>"},
 		{name: "no remote", fetch: "<push URL>"},
+		{
+			name: "notes branch", remote: "origin", fetch: `"$(git remote get-url --push origin)"`,
+			flags: []string{"--notes-branch"}, ref: "refs/heads/git-attributed/notes",
+		},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -135,15 +142,16 @@ func TestMergeNotesCommandConflictHelp(t *testing.T) {
 			addNote(t, root, sideNotesRef, commits[1], "remote")
 			fetchSideNotes(t, root)
 			local := strings.TrimSpace(appGit(t, root, "rev-parse", "refs/notes/attributed"))
-			code, stdout, stderr, err := appRun(root, time.Time{}, nil, "merge-notes", "--remote", test.remote)
+			code, stdout, stderr, err := appRun(root, time.Time{}, nil, append([]string{"merge-notes", "--remote", test.remote}, test.flags...)...)
 			if code != ExitFailure || !errors.Is(err, gitcmd.ErrNotesConflict) || stdout != "" {
 				t.Fatalf("merge-notes = %d, %q, %v", code, stdout, err)
 			}
+			ref := cmp.Or(test.ref, "refs/notes/attributed")
 			want := "git-attributed merge-notes: local and remote attribution notes differ for commit " + commits[1] +
 				"; nothing was changed\n" +
 				"Fetch the remote notes and compare both versions of the note first:\n" +
 				"  git -c fetch.fsckObjects=true fetch --no-tags --refmap= " + test.fetch +
-				" +refs/notes/attributed:refs/notes/attributed-remote\n" +
+				" +" + ref + ":refs/notes/attributed-remote\n" +
 				"  git notes --ref=refs/notes/attributed show <commit>\n" +
 				"  git notes --ref=refs/notes/attributed-remote show <commit>\n" +
 				"The merge below takes a remote change or removal without a conflict when\n" +

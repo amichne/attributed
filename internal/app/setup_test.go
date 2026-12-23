@@ -173,12 +173,14 @@ func TestSetupProjectScope(t *testing.T) {
 func TestSetupUsageErrors(t *testing.T) {
 	t.Parallel()
 	for name, args := range map[string][]string{
-		"conflicting scope":       {"--user", "--project"},
-		"unknown agent":           {"--agent", "cursor"},
-		"nothing selected":        {"--agent", "none", "--git=false"},
-		"local notes without git": {"--git=false", "--local-notes"},
-		"positional argument":     {"now"},
-		"removed template flag":   {"--template"},
+		"conflicting scope":        {"--user", "--project"},
+		"unknown agent":            {"--agent", "cursor"},
+		"nothing selected":         {"--agent", "none", "--git=false"},
+		"local notes without git":  {"--git=false", "--local-notes"},
+		"branch notes without git": {"--git=false", "--notes-branch"},
+		"two ways to share notes":  {"--local-notes", "--notes-branch"},
+		"positional argument":      {"now"},
+		"removed template flag":    {"--template"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

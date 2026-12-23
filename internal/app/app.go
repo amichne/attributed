@@ -127,7 +127,7 @@ func commands() []*command {
 		{
 			name:  "merge-notes",
 			short: "merge fetched remote attribution notes",
-			usage: "Usage: git-attributed merge-notes [--remote NAME]\n\n" +
+			usage: "Usage: git-attributed merge-notes [--remote NAME] [--notes-branch]\n\n" +
 				"Merge the attribution notes that the managed pre-push hook fetched\n" +
 				"into " + gitcmd.RemoteNotesRef + ". Remote notes may only add\n" +
 				"notes: local notes that are behind fast-forward and diverged notes\n" +
@@ -136,7 +136,8 @@ func commands() []*command {
 				"manual merge steps are printed, and the command exits 1. A fetched\n" +
 				"history that holds anything besides notes, or a note over 16 MiB,\n" +
 				"also changes nothing and exits 1. --remote only names the remote in\n" +
-				"the manual steps; the command never contacts a remote.",
+				"the manual steps, and --notes-branch makes them read the\n" +
+				"git-attributed/notes branch; the command never contacts a remote.",
 			run: runMergeNotes,
 		},
 		{

@@ -559,6 +559,46 @@ for method in squash rebase merge; do
   done
 done
 
+step "notes from a clone that may push only branches reach the other clones"
+# The Git proxy of a Claude Code cloud session refuses refs/notes. The cloud
+# clone shares its notes through a branch, and a clone that pulls the
+# squash-merged work puts them on the notes ref.
+CLOUD="$WORK/cloud"
+mkdir -p "$CLOUD"
+git init -q --bare -b main "$CLOUD/remote.git" || fail "cloud bare remote"
+for name in dev cloud server; do
+  git clone -q --no-local --template= "$CLOUD/remote.git" "$CLOUD/$name" 2>/dev/null || fail "cloud: clone $name"
+  git -C "$CLOUD/$name" config user.name "$name"
+  git -C "$CLOUD/$name" config user.email "$name@example.invalid"
+done
+(cd "$CLOUD/dev" && "$BIN" install-hooks --project --agent none >/dev/null) || fail "cloud: dev hooks"
+(cd "$CLOUD/cloud" && "$BIN" install-hooks --project --agent none --notes-branch >/dev/null) || fail "cloud: cloud hooks"
+printf 'human\n' >"$CLOUD/dev/app.txt"
+git -C "$CLOUD/dev" add app.txt
+git -C "$CLOUD/dev" commit -qm base || fail "cloud: base commit"
+git -C "$CLOUD/dev" push -q -u origin main || fail "cloud: push base"
+printf '#!/bin/sh\ncase "$1" in refs/heads/*) ;; *) exit 1 ;; esac\n' >"$CLOUD/remote.git/hooks/update"
+chmod +x "$CLOUD/remote.git/hooks/update"
+git -C "$CLOUD/cloud" pull -q origin main || fail "cloud: pull base"
+git -C "$CLOUD/cloud" switch -q -c feature
+printf 'human\nai\n' >"$CLOUD/cloud/app.txt"
+(cd "$CLOUD/cloud" && printf '%s' '{"transcript_path":"","session_id":"cloud","tool_name":"Edit","tool_input":{"file_path":"app.txt"},"model":"cloud-model"}' |
+  "$BIN" checkpoint claude --type ai --hook-input stdin >/dev/null) || fail "cloud: checkpoint"
+git -C "$CLOUD/cloud" commit -qam feature || fail "cloud: feature commit"
+CLOUD_OUT="$(git -C "$CLOUD/cloud" push -q origin feature 2>&1)" || fail "cloud: push feature: $CLOUD_OUT"
+rm "$CLOUD/remote.git/hooks/update"
+git -C "$CLOUD/server" fetch -q origin
+git -C "$CLOUD/server" switch -q main 2>/dev/null || fail "cloud: server main"
+git -C "$CLOUD/server" merge -q --squash origin/feature >/dev/null || fail "cloud: squash merge"
+git -C "$CLOUD/server" commit -qm "feature (#1)" || fail "cloud: squash commit"
+git -C "$CLOUD/server" push -q origin main || fail "cloud: forge push"
+CLOUD_OUT="$(git -C "$CLOUD/dev" pull -q --ff-only 2>&1)" || fail "cloud: dev pull: $CLOUD_OUT"
+CLOUD_BLAME="$(cd "$CLOUD/dev" && "$BIN" blame app.txt)" || fail "cloud: dev blame"
+require "cloud ai line in another clone" "$CLOUD_BLAME" "ai:claude/cloud-model"
+CLOUD_NOTE="$(git --git-dir="$CLOUD/remote.git" notes --ref=attributed show main 2>/dev/null)" ||
+  fail "cloud: the notes ref has no note for the squash commit"
+require "cloud session on the notes ref" "$CLOUD_NOTE" '"session":"cloud"'
+
 step "uninstall removes managed hooks only"
 "$BIN" uninstall --project --agent none >/dev/null || fail "uninstall"
 grep -q "USER-HOOK-RAN" .git/hooks/pre-commit || fail "user hook deleted"

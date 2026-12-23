@@ -74,7 +74,11 @@ func templateEnv(t *testing.T) string {
 }
 
 func templateOptions(localNotes bool) Options {
-	return Options{Agent: "none", Git: true, Template: true, LocalNotes: localNotes}
+	options := Options{Agent: "none", Git: true, Template: true}
+	if localNotes {
+		options.Notes = KeepNotesLocal
+	}
+	return options
 }
 
 // TestManagedTemplateConfigured verifies the update refresh guard: the

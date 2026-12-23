@@ -70,13 +70,26 @@ var templateStockFiles = [...]templateStockFile{
 	{relative: "description", marker: "description", content: templateDescription},
 }
 
+// NoteSharing is how the Git hooks share attribution notes.
+type NoteSharing int
+
+const (
+	// ShareNotesRef syncs refs/notes/attributed with the remote.
+	ShareNotesRef NoteSharing = iota
+	// ShareNotesBranch pushes the notes to gitcmd.NotesOnBranch, for a
+	// remote that accepts only branches.
+	ShareNotesBranch
+	// KeepNotesLocal neither pushes nor fetches notes.
+	KeepNotesLocal
+)
+
 // Options selects hook systems and scope.
 type Options struct {
-	Agent      string
-	Git        bool
-	User       bool
-	LocalNotes bool
-	Template   bool
+	Agent    string
+	Git      bool
+	User     bool
+	Notes    NoteSharing
+	Template bool
 }
 
 // Result lists files changed by an operation.
@@ -306,14 +319,23 @@ func changeSelectedGitHooks(
 	install bool,
 ) ([]string, error) {
 	fetchNotes := func(command string) string {
-		if options.LocalNotes {
+		switch options.Notes {
+		case ShareNotesRef:
+			return withFetchNotes(executable, fetchNotesSignature, command)
+		case ShareNotesBranch:
+			return withFetchNotes(executable, fetchNotesBranchSignature, command)
+		case KeepNotesLocal:
 			return command
 		}
-		return withFetchNotes(executable, command)
+		panic(fmt.Sprintf("unknown note sharing %d", options.Notes))
+	}
+	pushNotes := notesPushCommand(executable)
+	if options.Notes == ShareNotesBranch {
+		pushNotes = notesBranchPushCommand(executable)
 	}
 	specs := []gitHookChange{
 		{name: "post-commit", command: fetchNotes(postCommitCommand(executable)), install: install},
-		{name: "pre-push", command: notesPushCommand(executable), install: install && !options.LocalNotes},
+		{name: "pre-push", command: pushNotes, install: install && options.Notes != KeepNotesLocal},
 		{
 			name:    "post-rewrite",
 			command: fetchNotes(rewriteHookCommand(executable, "post-rewrite", true)),
@@ -422,9 +444,43 @@ func notesPushCommand(executable string) string {
 	return notesPushPrefix + quoteExecutable(executable) + notesPushSuffix
 }
 
+// The branch variant is for a remote that accepts only branches. It merges
+// the notes from both places first, so the branch push is a fast-forward and
+// a note another clone already shared wins over one backfilled here.
+//
+// Notes go out before the branch being pushed, and a forge makes the first
+// branch of an empty repository its default. The notes therefore wait for
+// the next push while the remote has no branch.
+const (
+	notesBranchPushPrefix = `if git show-ref --verify --quiet refs/notes/attributed &&
+  [ -n "$(git ls-remote --heads -- "$2" 2>/dev/null)" ]; then
+  if [ "$(git rev-parse --is-bare-repository)" = false ] &&
+    [ "$(git rev-parse --absolute-git-dir)" = \
+      "$(unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR; git rev-parse --absolute-git-dir 2>/dev/null)" ]; then
+    for attributed_notes in refs/notes/attributed refs/heads/git-attributed/notes; do
+      git -c fetch.fsckObjects=true fetch --quiet --no-tags --no-recurse-submodules \
+        --no-write-fetch-head --no-auto-maintenance --no-filter --refmap= -- "$2" \
+        "+$attributed_notes:` + gitcmd.RemoteNotesRef + `" 2>/dev/null || continue
+      attributed_flag=
+      [ "$attributed_notes" = refs/notes/attributed ] || attributed_flag=--notes-branch
+      `
+	notesBranchPushSuffix = ` merge-notes --remote "$1" $attributed_flag || [ $? -ne 1 ] || exit 1
+    done
+  fi
+  git push --no-verify -- "$2" refs/notes/attributed:refs/heads/git-attributed/notes || exit 1
+fi`
+)
+
+func notesBranchPushCommand(executable string) string {
+	return notesBranchPushPrefix + quoteExecutable(executable) + notesBranchPushSuffix
+}
+
 func isNotesPushCommand(command string) bool {
 	if command == legacyNotesPushCommand {
 		return true
+	}
+	if body, found := strings.CutPrefix(command, notesBranchPushPrefix); found {
+		return commandHasGitAttributedExecutable(body, notesBranchPushSuffix)
 	}
 	return strings.HasPrefix(command, notesPushPrefix) &&
 		commandHasGitAttributedExecutable(strings.TrimPrefix(command, notesPushPrefix), notesPushSuffix)
@@ -433,18 +489,22 @@ func isNotesPushCommand(command string) bool {
 // fetchNotesSignature fetches the notes of commits a pull brought before
 // the hook builds on them. It reads no hook input, so post-rewrite input
 // stays for the rewrite step, and it never fails the hook.
-const fetchNotesSignature = " fetch-notes --if-missing </dev/null || true"
+const (
+	fetchNotesSignature       = " fetch-notes --if-missing </dev/null || true"
+	fetchNotesBranchSignature = " fetch-notes --if-missing --notes-branch </dev/null || true"
+)
 
 // withFetchNotes puts the notes fetch before command, for hooks that share
 // notes.
-func withFetchNotes(executable, command string) string {
-	return quoteExecutable(executable) + fetchNotesSignature + "\n" + command
+func withFetchNotes(executable, signature, command string) string {
+	return quoteExecutable(executable) + signature + "\n" + command
 }
 
 // cutFetchNotes returns command without a leading notes fetch line.
 func cutFetchNotes(command string) string {
 	first, rest, found := strings.Cut(command, "\n")
-	if !found || !commandHasGitAttributedExecutable(first, fetchNotesSignature) {
+	if !found || !commandHasGitAttributedExecutable(first, fetchNotesSignature) &&
+		!commandHasGitAttributedExecutable(first, fetchNotesBranchSignature) {
 		return command
 	}
 	return rest

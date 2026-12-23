@@ -32,15 +32,19 @@ type FetchNotesOptions struct {
 	// IfMissing fetches only when the upstream commit is in HEAD's history
 	// and has no note, within the retry limits.
 	IfMissing bool
-	Now       time.Time
+	// OnBranch pushes backfilled notes to gitcmd.NotesOnBranch.
+	OnBranch bool
+	Now      time.Time
 }
 
 // FetchNotesResult reports a fetch. Skipped explains a fetch IfMissing left
 // out. Backfill lists the notes IfMissing wrote afterward, and Pushed tells
 // whether they reached the remote.
 type FetchNotesResult struct {
-	Remote   string
-	Skipped  string
+	Remote  string
+	Skipped string
+	// Source is where the last merge read its notes.
+	Source   gitcmd.RemoteNotes
 	Merge    NotesMergeResult
 	Backfill BackfillResult
 	Pushed   bool
@@ -86,24 +90,53 @@ func FetchNotes(repo *gitcmd.Repo, options FetchNotesOptions) (FetchNotesResult,
 			return result, err
 		}
 	}
-	if err := repo.FetchNotes(result.Remote); err != nil {
-		return result, err
-	}
-	result.Merge, err = MergeRemoteNotes(repo)
-	if err != nil || !options.IfMissing {
+	if err := fetchEveryNotes(repo, &result); err != nil || !options.IfMissing {
 		return result, err
 	}
 	result.Backfill, err = BackfillNotes(repo, upstream)
 	if err != nil || len(result.Backfill.Commits) == 0 {
 		return result, err
 	}
-	if err := repo.PushNotes(result.Remote); err != nil {
+	target := gitcmd.NotesOnRef
+	if options.OnBranch {
+		target = gitcmd.NotesOnBranch
+	}
+	if err := repo.PushNotes(result.Remote, target); err != nil {
 		result.Backfill.Warnings = append(result.Backfill.Warnings,
 			fmt.Sprintf("%v; your next push shares the backfilled notes", err))
 		return result, nil
 	}
 	result.Pushed = true
 	return result, nil
+}
+
+// fetchEveryNotes fetches and merges the notes from each place the remote
+// keeps them. It returns gitcmd.ErrNoRemoteNotes when none holds any.
+func fetchEveryNotes(repo *gitcmd.Repo, result *FetchNotesResult) error {
+	found := false
+	for _, source := range gitcmd.EveryRemoteNotes() {
+		result.Source = source
+		err := repo.FetchNotes(result.Remote, source)
+		if errors.Is(err, gitcmd.ErrNoRemoteNotes) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		found = true
+		merge, err := MergeRemoteNotes(repo)
+		result.Merge.FastForwarded = result.Merge.FastForwarded || merge.FastForwarded
+		result.Merge.Merged = result.Merge.Merged || merge.Merged
+		result.Merge.Added += merge.Added
+		result.Merge.Warnings = append(result.Merge.Warnings, merge.Warnings...)
+		if err != nil {
+			return err
+		}
+	}
+	if !found {
+		return fmt.Errorf("%w on %s", gitcmd.ErrNoRemoteNotes, result.Remote)
+	}
+	return nil
 }
 
 // fetchNeeded returns why no fetch is needed, or "" after recording the
