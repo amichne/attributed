@@ -43,9 +43,11 @@ func partialCommit(t *testing.T) *evidenceRepo {
 	return flow
 }
 
-func (flow *evidenceRepo) stash() {
+func (flow *evidenceRepo) stash() { flow.t.Helper(); flow.stashPaths(".") }
+
+func (flow *evidenceRepo) stashPaths(paths ...string) {
 	flow.t.Helper()
-	git(flow.t, flow.root, "stash", "push", "-q", "--include-untracked")
+	git(flow.t, flow.root, append([]string{"stash", "push", "-q", "--include-untracked", "--"}, paths...)...)
 	entry := strings.TrimSpace(git(flow.t, flow.root, "rev-parse", "refs/stash"))
 	flow.stashMoved(strings.Repeat("0", len(entry)), entry)
 }
@@ -239,6 +241,55 @@ func TestStashedEditsStayWithTheirBranchUntilTheyArePopped(t *testing.T) {
 		flow.popStash()
 		flow.commit("rest")
 		flow.wantLines(evidenceFile, human, agent, human)
+	})
+	t.Run("one of two files that one command wrote", func(t *testing.T) {
+		t.Parallel()
+		flow := newEvidenceRepo(t)
+		flow.openShell("b1")
+		flow.write(evidenceFile, "base\nagent\n")
+		flow.write("new.txt", "agent\n")
+		flow.closeShell("b1")
+		flow.write("new.txt", "agent\nperson\n")
+		flow.agentEdits("new.txt", "agent\nperson\nagent again\n")
+		flow.stashPaths("new.txt")
+		flow.switchTo("-b", "topic")
+		flow.commit("carried")
+		flow.wantLines(evidenceFile, human, agent)
+		flow.switchTo("main")
+		flow.popStash()
+		wantNoParkedCheckpoints(t, flow.commit("stashed"))
+		flow.wantLines("new.txt", agent, human, agent)
+	})
+	t.Run("a command that stashes one file and switches", func(t *testing.T) {
+		t.Parallel()
+		flow := newEvidenceRepo(t)
+		flow.agentEdits(evidenceFile, "base\nagent\n")
+		flow.agentEdits("new.txt", "agent\n")
+		flow.openShell("")
+		flow.stashPaths("new.txt")
+		flow.switchTo("-b", "topic")
+		flow.write(evidenceFile, "base\nagent\nshell\n")
+		flow.closeShell("")
+		flow.commit("carried")
+		flow.wantLines(evidenceFile, human, agent, agent)
+		flow.switchTo("main")
+		flow.popStash()
+		flow.commit("stashed")
+		flow.wantLines("new.txt", agent)
+	})
+	t.Run("a file that was put back, not stashed", func(t *testing.T) {
+		t.Parallel()
+		flow := newEvidenceRepo(t)
+		flow.write("other.txt", "base\n")
+		flow.commit("other")
+		flow.openShell("b1")
+		flow.write(evidenceFile, "base\nagent\n")
+		flow.write("other.txt", "base\nagent\n")
+		flow.closeShell("b1")
+		flow.restore("other.txt")
+		flow.switchTo("-b", "topic")
+		wantNoParkedCheckpoints(t, flow.commit("work"))
+		flow.wantLines(evidenceFile, human, agent)
 	})
 	t.Run("git checkout without arguments", func(t *testing.T) {
 		t.Parallel()

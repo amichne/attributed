@@ -111,6 +111,17 @@ func followWorktree(
 	for _, record := range unpairedShellPre(records) {
 		open[record.Seq] = true
 	}
+	_, stashes, err := repo.RefValue(stashRef)
+	if err != nil {
+		return err
+	}
+	if stashes && slices.ContainsFunc(left, func(record model.Checkpoint) bool {
+		carried, stayed := splitByDirty(record, dirty)
+		return len(stayed) > 0 && (len(carried) > 0 || open[record.Seq])
+	}) {
+		next := max(state.LastCheckpointSeq, records[len(records)-1].Seq) + 1
+		return splitCheckpoints(dataStore, state, source, branchRef, left, dirty, next)
+	}
 	moves := map[uint64]store.CheckpointMove{}
 	for _, record := range left {
 		if !open[record.Seq] && !describesWorktree(record, dirty) {
@@ -126,6 +137,74 @@ func followWorktree(
 		return fmt.Errorf("move checkpoints to the checked out branch: %w", err)
 	}
 	return nil
+}
+
+// splitCheckpoints divides records that describe both files the worktree
+// holds and files that a stash holds. Sequence numbers are unique in the
+// log, so what stays on source is recorded again as edits at its end. All of
+// it is, in its first order, because a file's snapshots replay in sequence.
+// Shell records keep their identity and move even when no file is left in
+// them, so a start and its end stay a pair.
+func splitCheckpoints(
+	dataStore store.Store,
+	state model.State,
+	source, branchRef string,
+	left []model.Checkpoint,
+	dirty map[string]bool,
+	next uint64,
+) error {
+	lane := model.CheckpointLaneID(next)
+	moves := map[uint64]store.CheckpointMove{}
+	drop := map[uint64]bool{}
+	for _, record := range left {
+		carried, stayed := splitByDirty(record, dirty)
+		if len(stayed) > 0 {
+			again := record
+			again.Seq = next
+			again.LaneID = lane
+			again.Kind = model.CheckpointKindEdit
+			again.EventID = ""
+			again.Files = stayed
+			if err := dataStore.AppendCheckpoint(again); err != nil {
+				return fmt.Errorf("keep stashed files of checkpoint %d: %w", record.Seq, err)
+			}
+			next++
+		}
+		if len(carried) == 0 && record.Kind == model.CheckpointKindEdit {
+			drop[record.Seq] = true
+			continue
+		}
+		moves[record.Seq] = store.CheckpointMove{
+			BaseCommit: record.BaseCommit,
+			BranchRef:  branchRef,
+			LaneID:     laneOnBranch(record, branchRef, state),
+			Files:      carried,
+		}
+	}
+	if err := dataStore.MoveCheckpoints(source, moves); err != nil {
+		return fmt.Errorf("move checkpoints to the checked out branch: %w", err)
+	}
+	if len(drop) == 0 {
+		return nil
+	}
+	if _, err := dataStore.DropCheckpointRecords(drop); err != nil {
+		return fmt.Errorf("drop checkpoints recorded again: %w", err)
+	}
+	return nil
+}
+
+// splitByDirty separates the files of record that the worktree holds
+// uncommitted from the others. Neither result is nil.
+func splitByDirty(record model.Checkpoint, dirty map[string]bool) (carried, stayed []model.Snapshot) {
+	carried, stayed = []model.Snapshot{}, []model.Snapshot{}
+	for _, file := range record.Files {
+		if dirty[file.Path] {
+			carried = append(carried, file)
+		} else {
+			stayed = append(stayed, file)
+		}
+	}
+	return carried, stayed
 }
 
 // describesWorktree reports whether record can explain an uncommitted file.
