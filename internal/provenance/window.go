@@ -31,7 +31,7 @@ const maxWindowCommits = 16
 type openWindows struct {
 	sequences []uint64
 	// foreign holds those recorded on another branch, for a command that
-	// creates the branch it commits to. Their files show what was in the
+	// renames the branch it commits to. Their files show what was in the
 	// worktree before the command, but they stay queued for their branch.
 	foreign []model.Checkpoint
 	// earlier is the commit before this one in the same windows, if any.
@@ -49,11 +49,12 @@ func (windows openWindows) none() bool { return len(windows.sequences) == 0 }
 // the base commit.
 func openWindowsFor(
 	records []model.Checkpoint,
-	waiting []model.WindowCommit,
+	state model.State,
 	bases []string,
 	branchRef string,
 ) openWindows {
 	var windows openWindows
+	waiting := state.WindowCommits
 	if len(waiting) > 0 && len(waiting) < maxWindowCommits {
 		if last := waiting[len(waiting)-1]; slices.Contains(bases, last.Commit) {
 			windows.earlier = last
@@ -68,7 +69,8 @@ func openWindowsFor(
 		if !slices.Contains(windows.earlier.Windows, record.Seq) {
 			windows.opened = true
 		}
-		if onBase && record.BranchRef != branchRef {
+		// A commit that consumed the record already holds what it shows.
+		if onBase && record.BranchRef != branchRef && !checkpointConsumed(record, state) {
 			windows.foreign = append(windows.foreign, record)
 		}
 	}

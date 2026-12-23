@@ -469,8 +469,9 @@ func TestCommitsAfterAMergeKeepTheMergedAttribution(t *testing.T) {
 }
 
 // TestRandomCommandSequencesKeepEveryAuthor runs fixed random sequences of
-// edits, shell commands, denied commands, partial commits, and amends, and
-// compares every committed line with the author that wrote it.
+// edits, shell commands, denied commands, partial commits, amends, switches at
+// the same commit, and stashes, and compares every committed line with the
+// author that wrote it.
 func TestRandomCommandSequencesKeepEveryAuthor(t *testing.T) {
 	t.Parallel()
 	for seed := range 24 {
@@ -520,9 +521,23 @@ func TestRandomCommandSequencesKeepEveryAuthor(t *testing.T) {
 			flow.write("b.txt", "base\n")
 			flow.commit("b")
 			ids := 0
+			branches := []string{"main"}
+			doSwitch := func(where string) {
+				if r.Intn(2) == 0 {
+					branches = append(branches, fmt.Sprint("topic", len(branches)))
+					log("%snew branch", where)
+					flow.switchTo("-b", branches[len(branches)-1])
+					return
+				}
+				log("%sdetach and branch", where)
+				branches = append(branches, fmt.Sprint("topic", len(branches)))
+				flow.switchTo("--detach")
+				git(t, flow.root, "branch", branches[len(branches)-1])
+				flow.switchTo(branches[len(branches)-1])
+			}
 			for range 14 {
 				path := files[r.Intn(2)]
-				switch r.Intn(6) {
+				switch r.Intn(8) {
 				case 0:
 					log("agent edit %s", path)
 					flow.agentEdits(path, insert(path, agent))
@@ -535,7 +550,9 @@ func TestRandomCommandSequencesKeepEveryAuthor(t *testing.T) {
 					log("shell {")
 					flow.openShell(id)
 					for range 1 + r.Intn(4) {
-						if r.Intn(2) == 0 {
+						if r.Intn(6) == 0 {
+							doSwitch("  ")
+						} else if r.Intn(2) == 0 {
 							p := files[r.Intn(2)]
 							log("  write %s", p)
 							flow.write(p, insert(p, agent))
@@ -549,6 +566,19 @@ func TestRandomCommandSequencesKeepEveryAuthor(t *testing.T) {
 					ids++
 					log("denied")
 					flow.openShell(fmt.Sprint("denied", ids))
+				case 4:
+					doSwitch("")
+				case 5:
+					if !dirty() {
+						continue
+					}
+					log("stash {")
+					flow.stash()
+					if r.Intn(3) > 0 {
+						doSwitch("  ")
+					}
+					log("} pop")
+					flow.popStash()
 				default:
 					doCommit("")
 				}

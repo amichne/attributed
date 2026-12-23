@@ -460,6 +460,9 @@ func coverageStashApplyProjectionError(t *testing.T) {
 func coverageStashApplyHashError(t *testing.T) {
 	root, repo, stash, note := stashCoverageFixture(t)
 	writeStashFixtureNote(t, repo, stash, note)
+	// Only a stash that lands on another commit needs new content hashed.
+	write(t, root, "later.txt", "later\n")
+	commit(t, root, "later")
 	repo = fakeRewriteRepo(t, root, "hash-error", "")
 	if _, err := HandleStashApply(repo, stash, false); err == nil {
 		t.Fatal("HandleStashApply accepted a hash failure")

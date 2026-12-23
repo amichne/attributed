@@ -956,9 +956,58 @@ func sameNoteData(left, right []byte) bool {
 		bytes.Equal(bytes.TrimSuffix(left, []byte{'\n'}), bytes.TrimSuffix(right, []byte{'\n'}))
 }
 
-// HandlePostCheckout reprojects pending worktree attribution after a switch.
+// HandlePostCheckout reprojects pending worktree attribution after a switch
+// or a file checkout.
 func HandlePostCheckout(repo *gitcmd.Repo, oldCommit, newCommit string) (RewriteResult, error) {
+	if repo != nil && newCommit != "" && oldCommit == newCommit {
+		return RewriteResult{}, dropRestoredPending(repo)
+	}
 	return rebasePending(repo, newCommit)
+}
+
+// dropRestoredPending follows a checkout that keeps HEAD's commit. A branch
+// switch then changes no file and a file checkout restores some, so the
+// remainder of a file that still has changes stays as the last commit left
+// it. Projecting it onto the worktree would mark every line written since
+// then untracked. A restored file has no remainder: HEAD's note covers it.
+func dropRestoredPending(repo *gitcmd.Repo) error {
+	dataStore := store.New(repo.GitDir)
+	held, err := lock.Acquire(dataStore.LockPath(), lockTimeout)
+	if err != nil {
+		return err
+	}
+	defer held.Release()
+	state, err := dataStore.ReadState()
+	if err != nil || len(state.Pending.Files) == 0 {
+		return err
+	}
+	dirty, err := dirtyPathSet(repo)
+	if err != nil {
+		return err
+	}
+	kept := make(map[string]model.PendingFile, len(state.Pending.Files))
+	for path, pending := range state.Pending.Files {
+		if dirty[path] {
+			kept[path] = pending
+		}
+	}
+	if len(kept) == len(state.Pending.Files) {
+		return nil
+	}
+	state.Pending.Files = kept
+	return writeRewriteState(repo, dataStore, state)
+}
+
+func dirtyPathSet(repo *gitcmd.Repo) (map[string]bool, error) {
+	paths, err := repo.DirtyPaths()
+	if err != nil {
+		return nil, err
+	}
+	dirty := make(map[string]bool, len(paths))
+	for _, path := range paths {
+		dirty[path] = true
+	}
+	return dirty, nil
 }
 
 func rebasePending(repo *gitcmd.Repo, newCommit string) (RewriteResult, error) {
@@ -1418,18 +1467,19 @@ func planFastForwardMoves(
 			// the lane up to it still consumes only fully touched records.
 			consumedLane := model.CheckpointLaneID(last)
 			for _, record := range split.consumed {
-				moves[record.Seq] = store.CheckpointMove{BaseCommit: update.Old, LaneID: consumedLane}
+				moves[record.Seq] = store.CheckpointMove{BaseCommit: update.Old, BranchRef: branchRef, LaneID: consumedLane}
 			}
 			state.Lanes = advanceLanes(state.Lanes, laneSelection{Consumed: map[laneContext]uint64{
 				{BranchRef: branchRef, LaneID: consumedLane}: last,
 			}})
 		}
 		for _, record := range split.untouched {
-			moves[record.Seq] = store.CheckpointMove{BaseCommit: update.New, LaneID: record.LaneID}
+			moves[record.Seq] = store.CheckpointMove{BaseCommit: update.New, BranchRef: branchRef, LaneID: record.LaneID}
 		}
 		for _, record := range split.carried {
 			moves[record.Seq] = store.CheckpointMove{
 				BaseCommit: update.New,
+				BranchRef:  branchRef,
 				LaneID:     record.LaneID,
 				Files:      record.Files,
 			}
@@ -2017,7 +2067,10 @@ func restoreAppliedStash(repo *gitcmd.Repo, stash string) (bool, RewriteResult, 
 		return false, RewriteResult{}, nil
 	}
 	result, err := HandleStashApply(repo, stash, false)
-	return true, result, err
+	if err != nil {
+		return true, result, err
+	}
+	return true, result, followStash(repo, stash)
 }
 
 // stashMerged reports whether the worktree holds a stash that Git merged
@@ -2137,6 +2190,10 @@ func handleStashApplyLocked(
 	if err != nil {
 		return RewriteResult{}, err
 	}
+	stashBase, err := repo.Parent(stashCommit)
+	if err != nil {
+		return RewriteResult{}, err
+	}
 	pending := make(map[string]model.PendingFile, len(note.Files))
 	matcherBudget := engine.NewMatcherBudget(maxRewriteMatcherCells)
 	blobCache := newRewriteBlobCache()
@@ -2154,30 +2211,27 @@ func handleStashApplyLocked(
 		if readErr != nil || !exists {
 			continue
 		}
-		projected, projectErr := projectStashFile(
+		restored, restoreErr := restoreStashFile(
 			repo,
 			head,
+			stashBase,
 			path,
 			file,
 			content,
 			matcherBudget,
 			blobCache,
 		)
-		if projectErr != nil {
-			if errors.Is(projectErr, errRewriteBudget) ||
-				errors.Is(projectErr, engine.ErrMatcherBudget) {
+		if restoreErr != nil {
+			if errors.Is(restoreErr, errRewriteBudget) ||
+				errors.Is(restoreErr, engine.ErrMatcherBudget) {
 				projectionIncomplete = true
 				result.Warnings = append(result.Warnings,
-					fmt.Sprintf("skipped stash path %s: %v", path, projectErr))
+					fmt.Sprintf("skipped stash path %s: %v", path, restoreErr))
 				continue
 			}
-			return RewriteResult{}, fmt.Errorf("project stash %s: %w", path, projectErr)
+			return RewriteResult{}, fmt.Errorf("project stash %s: %w", path, restoreErr)
 		}
-		blob, hashErr := repo.HashBytes(content)
-		if hashErr != nil {
-			return RewriteResult{}, hashErr
-		}
-		pending[normalized] = model.PendingFile{Blob: blob, Ranges: projected}
+		pending[normalized] = restored
 	}
 	boundary := annotationBoundary(repo, head)
 	state.LastAnnotatedCommit = boundary
@@ -2211,32 +2265,39 @@ func handleStashApplyLocked(
 	return result, nil
 }
 
-// projectStashFile maps a stash note file onto worktree content over the
-// attribution HEAD gives path. A pull can merge new lines into a stashed
-// path before the pop, and those lines keep the note of their commit
+// restoreStashFile returns the pending state of path after a stash with file
+// in its note is applied. On the commit the stash was made on, the saved
+// remainder still applies: projecting it would mark every line written after
+// it untracked. On another commit it is projected onto the worktree content
+// over the attribution HEAD gives path. A pull can merge new lines into a
+// stashed path before the pop, and those lines keep the note of their commit
 // instead of becoming untracked.
-func projectStashFile(
+func restoreStashFile(
 	repo *gitcmd.Repo,
 	head string,
+	stashBase string,
 	path string,
 	file model.NoteFile,
 	content []byte,
 	budget *engine.MatcherBudget,
 	blobCache *rewriteBlobCache,
-) ([]model.Range, error) {
-	var sources []engine.Snapshot
-	if layer, found, err := headLayer(repo, head, path, blobCache); err != nil {
-		return nil, err
-	} else if found {
-		sources = append(sources, layer)
-	}
+) (model.PendingFile, error) {
 	stashContent, err := blobCache.Read(repo, file.Blob)
 	if err != nil {
-		return nil, err
+		return model.PendingFile{}, err
 	}
 	stashed, err := engine.NewSnapshot(stashContent, file.Ranges)
 	if err != nil {
-		return nil, err
+		return model.PendingFile{}, err
+	}
+	if stashBase == head {
+		return model.PendingFile{Blob: file.Blob, Ranges: file.Ranges}, nil
+	}
+	var sources []engine.Snapshot
+	if layer, found, err := headLayer(repo, head, path, blobCache); err != nil {
+		return model.PendingFile{}, err
+	} else if found {
+		sources = append(sources, layer)
 	}
 	projected, err := engine.ProjectLayeredWithBudget(
 		append(sources, stashed),
@@ -2245,9 +2306,17 @@ func projectStashFile(
 		budget,
 	)
 	if err != nil {
-		return nil, err
+		return model.PendingFile{}, err
 	}
-	return projected.Ranges()
+	ranges, err := projected.Ranges()
+	if err != nil {
+		return model.PendingFile{}, err
+	}
+	blob, err := repo.HashBytes(content)
+	if err != nil {
+		return model.PendingFile{}, err
+	}
+	return model.PendingFile{Blob: blob, Ranges: ranges}, nil
 }
 
 // headLayer returns the noted attribution of path at head. It reports false

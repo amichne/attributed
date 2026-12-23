@@ -242,7 +242,7 @@ for WT in "$REPO/.worktrees/wt" "$WORK/wt-sibling"; do
   require "linked worktree blame" "$BLAME" "ai:factory/wt-model"
 done
 
-step "a commit inside a shell command and an amend keep the agent's lines"
+step "a commit inside a shell command, an amend, and a new branch keep the agent's lines"
 WINDOW="$WORK/window"
 git init -q "$WINDOW"
 git -C "$WINDOW" config user.name "Smoke Test"
@@ -272,6 +272,13 @@ BLAME="$(cd "$WINDOW" && "$BIN" blame a.txt)"
 require "person after a denied command" "$(grep "written by a person" <<<"$BLAME")" "human:smoke"
 require "commit inside a command" "$(grep "committed by the command" <<<"$BLAME")" "ai:claude/"
 require "amend after an edit" "$(grep "amended later" <<<"$BLAME")" "ai:claude/"
+shell_event human b3
+echo "written before the branch" >>"$WINDOW/a.txt"
+shell_event ai b3
+git -C "$WINDOW" checkout -qb topic || fail "window new branch"
+BRANCH_OUT="$(git -C "$WINDOW" commit -qam branch 2>&1)" || fail "window branch commit: $BRANCH_OUT"
+[[ "$BRANCH_OUT" != *warning* ]] || fail "the commit on a new branch warned: $BRANCH_OUT"
+require "commit on a new branch" "$(cd "$WINDOW" && "$BIN" blame a.txt | grep "written before the branch")" "ai:claude/"
 
 step "verification, interop exports, and removed commands"
 "$BIN" verify --deep >/dev/null || fail "verify deep"

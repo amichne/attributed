@@ -424,12 +424,12 @@ func coverageProjectStashFileErrors(t *testing.T) {
 	budget := engine.NewMatcherBudget(maxRewriteMatcherCells)
 	t.Run("head layer error", func(t *testing.T) {
 		fake := fakeRewriteRepo(t, root, "ls-tree-error", "")
-		if _, err := projectStashFile(fake, base, coverageFile, file, []byte("base\n"), budget, newRewriteBlobCache()); err == nil {
-			t.Fatal("projectStashFile accepted a HEAD tree failure")
+		if _, err := restoreStashFile(fake, base, "", coverageFile, file, []byte("base\n"), budget, newRewriteBlobCache()); err == nil {
+			t.Fatal("restoreStashFile accepted a HEAD tree failure")
 		}
 	})
-	if _, err := projectStashFile(repo, base, coverageFile, file, []byte("bin\x00\n"), budget, newRewriteBlobCache()); err == nil {
-		t.Fatal("projectStashFile accepted binary worktree content")
+	if _, err := restoreStashFile(repo, base, "", coverageFile, file, []byte("bin\x00\n"), budget, newRewriteBlobCache()); err == nil {
+		t.Fatal("restoreStashFile accepted binary worktree content")
 	}
 }
 

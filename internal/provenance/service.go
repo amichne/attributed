@@ -2,6 +2,7 @@
 package provenance
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -641,10 +642,12 @@ func Annotate(repo *gitcmd.Repo) (AnnotateResult, error) {
 			"parked %d checkpoints in %d unrelated branch contexts; they stay protected and resume when their branch and base return",
 			parkedCount, len(selection.Parked)))
 	}
-	windows := openWindowsFor(records, state.WindowCommits, origin.evidenceBases(), branchRef)
+	windows := openWindowsFor(records, state, origin.evidenceBases(), branchRef)
 	changedByPath := changesByPath(changes)
 	deltaByPath := changesByPath(origin.deltas)
-	allRecords := slices.Concat(active, windows.foreign, carry)
+	evidence := slices.Concat(active, windows.foreign)
+	slices.SortFunc(evidence, func(a, b model.Checkpoint) int { return cmp.Compare(a.Seq, b.Seq) })
+	allRecords := slices.Concat(evidence, carry)
 	paths := collectPaths(allRecords, state, changedByPath, deltaByPath)
 	note := model.Note{
 		Version: model.NoteVersion,
@@ -711,7 +714,7 @@ func Annotate(repo *gitcmd.Repo) (AnnotateResult, error) {
 		} else if initial, err = windows.markEarlier(repo, state, base, initialPath, initial); err != nil {
 			return AnnotateResult{}, err
 		}
-		transitions, err := originTransitions(repo, origin, slices.Concat(active, windows.foreign), sourcePath, path, identity)
+		transitions, err := originTransitions(repo, origin, evidence, sourcePath, path, identity)
 		if err != nil {
 			return AnnotateResult{}, fmt.Errorf("replay %s: %w", path, err)
 		}
