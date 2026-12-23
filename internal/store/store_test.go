@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -143,13 +144,14 @@ func TestMoveCheckpointsRewritesListedRecords(t *testing.T) {
 		}
 	}
 	if err := value.MoveCheckpoints("refs/heads/main", map[uint64]CheckpointMove{
-		1: {BaseCommit: "aaaa", LaneID: model.CheckpointLaneID(3)},
+		1: {BaseCommit: "aaaa", BranchRef: "refs/heads/main", LaneID: model.CheckpointLaneID(3)},
 		2: {
 			BaseCommit: "bbbb",
+			BranchRef:  "refs/heads/main",
 			LaneID:     model.CheckpointLaneID(1),
 			Files:      []model.Snapshot{{Path: "kept.go", Exists: true, Blob: "dcba4321"}},
 		},
-		3: {BaseCommit: "aaaa", LaneID: model.CheckpointLaneID(3)},
+		3: {BaseCommit: "aaaa", BranchRef: "refs/heads/main", LaneID: model.CheckpointLaneID(3)},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -184,7 +186,7 @@ func TestMoveCheckpointsRewritesListedRecords(t *testing.T) {
 		t.Fatalf("empty move = %v", err)
 	}
 	if err := value.MoveCheckpoints("refs/heads/main", map[uint64]CheckpointMove{
-		4: {BaseCommit: "aaaa", LaneID: model.CheckpointLaneID(1)},
+		4: {BaseCommit: "aaaa", BranchRef: "refs/heads/main", LaneID: model.CheckpointLaneID(1)},
 	}); err != nil {
 		t.Fatalf("identity move = %v", err)
 	}
@@ -224,14 +226,15 @@ func TestMoveCheckpointsRejectsInvalidMovesWithoutMutation(t *testing.T) {
 		moves  map[uint64]CheckpointMove
 		want   string
 	}{
-		{"invalid branch", "main", map[uint64]CheckpointMove{3: {BaseCommit: "bbbb", LaneID: lane}}, "branch"},
-		{"symbolic target", "refs/heads/main", map[uint64]CheckpointMove{3: {BaseCommit: "main", LaneID: lane}}, "move target for checkpoint 3"},
-		{"invalid lane", "refs/heads/main", map[uint64]CheckpointMove{3: {BaseCommit: "bbbb", LaneID: "lane"}}, "move lane for checkpoint 3"},
-		{"legacy lane", "refs/heads/main", map[uint64]CheckpointMove{3: {BaseCommit: "bbbb", LaneID: "legacy:aaaa"}}, "move lane for checkpoint 3"},
-		{"empty files", "refs/heads/main", map[uint64]CheckpointMove{3: {BaseCommit: "bbbb", LaneID: lane, Files: []model.Snapshot{}}}, "files are empty"},
-		{"detached record", "refs/heads/main", map[uint64]CheckpointMove{1: {BaseCommit: "bbbb", LaneID: lane}}, "checkpoint 1 is outside branch context"},
-		{"other branch", "refs/heads/main", map[uint64]CheckpointMove{2: {BaseCommit: "bbbb", LaneID: lane}}, "checkpoint 2 is outside branch context"},
-		{"missing record", "refs/heads/main", map[uint64]CheckpointMove{3: {BaseCommit: "bbbb", LaneID: lane}, 9: {BaseCommit: "bbbb", LaneID: lane}}, "checkpoint 9 is missing"},
+		{"invalid branch", "main", map[uint64]CheckpointMove{3: {BaseCommit: "bbbb", BranchRef: "refs/heads/main", LaneID: lane}}, "branch"},
+		{"symbolic target", "refs/heads/main", map[uint64]CheckpointMove{3: {BaseCommit: "main", BranchRef: "refs/heads/main", LaneID: lane}}, "move target for checkpoint 3"},
+		{"invalid target branch", "refs/heads/main", map[uint64]CheckpointMove{3: {BaseCommit: "bbbb", BranchRef: "main", LaneID: lane}}, "move branch for checkpoint 3"},
+		{"invalid lane", "refs/heads/main", map[uint64]CheckpointMove{3: {BaseCommit: "bbbb", BranchRef: "refs/heads/main", LaneID: "lane"}}, "move lane for checkpoint 3"},
+		{"legacy lane", "refs/heads/main", map[uint64]CheckpointMove{3: {BaseCommit: "bbbb", BranchRef: "refs/heads/main", LaneID: "legacy:aaaa"}}, "move lane for checkpoint 3"},
+		{"empty files", "refs/heads/main", map[uint64]CheckpointMove{3: {BaseCommit: "bbbb", BranchRef: "refs/heads/main", LaneID: lane, Files: []model.Snapshot{}}}, "files are empty"},
+		{"detached record", "refs/heads/main", map[uint64]CheckpointMove{1: {BaseCommit: "bbbb", BranchRef: "refs/heads/main", LaneID: lane}}, "checkpoint 1 is outside branch context"},
+		{"other branch", "refs/heads/main", map[uint64]CheckpointMove{2: {BaseCommit: "bbbb", BranchRef: "refs/heads/main", LaneID: lane}}, "checkpoint 2 is outside branch context"},
+		{"missing record", "refs/heads/main", map[uint64]CheckpointMove{3: {BaseCommit: "bbbb", BranchRef: "refs/heads/main", LaneID: lane}, 9: {BaseCommit: "bbbb", BranchRef: "refs/heads/main", LaneID: lane}}, "checkpoint 9 is missing"},
 	}
 	for _, test := range tests {
 		err := value.MoveCheckpoints(test.branch, test.moves)
@@ -249,16 +252,45 @@ func TestMoveCheckpointsRejectsInvalidMovesWithoutMutation(t *testing.T) {
 
 	absent := New(t.TempDir())
 	if err := absent.MoveCheckpoints("refs/heads/main", map[uint64]CheckpointMove{
-		1: {BaseCommit: "bbbb", LaneID: lane},
+		1: {BaseCommit: "bbbb", BranchRef: "refs/heads/main", LaneID: lane},
 	}); err == nil {
 		t.Fatal("MoveCheckpoints accepted a missing checkpoint log")
 	}
 	invalid := New(t.TempDir())
 	writeStoreFile(t, invalid.CheckpointPath(), checkpointJSON(t, validCheckpoint(0)))
 	if err := invalid.MoveCheckpoints("refs/heads/main", map[uint64]CheckpointMove{
-		1: {BaseCommit: "bbbb", LaneID: lane},
+		1: {BaseCommit: "bbbb", BranchRef: "refs/heads/main", LaneID: lane},
 	}); err == nil {
 		t.Fatal("MoveCheckpoints accepted an invalid checkpoint log")
+	}
+}
+
+func TestMoveCheckpointsChangesBranchContext(t *testing.T) {
+	t.Parallel()
+	value := New(t.TempDir())
+	record := validCheckpoint(1)
+	record.BaseCommit = "aaaa"
+	record.BranchRef = "refs/heads/main"
+	if err := value.AppendCheckpoint(record); err != nil {
+		t.Fatal(err)
+	}
+	source := "refs/heads/main"
+	for _, target := range []string{"refs/heads/topic", "", "refs/heads/main"} {
+		if err := value.MoveCheckpoints(source, map[uint64]CheckpointMove{
+			1: {BaseCommit: "aaaa", BranchRef: target, LaneID: record.LaneID},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		records, _, err := value.ReadCheckpoints()
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := record
+		want.BranchRef = target
+		if !reflect.DeepEqual(records, []model.Checkpoint{want}) {
+			t.Fatalf("moved to %q: records = %+v, want %+v", target, records, want)
+		}
+		source = target
 	}
 }
 
@@ -830,5 +862,57 @@ func TestAppendCheckpointRejectsUnwritableLog(t *testing.T) {
 	if err := value.AppendCheckpoint(validCheckpoint(2)); err == nil ||
 		!strings.Contains(err.Error(), "read checkpoint tail") {
 		t.Fatalf("AppendCheckpoint(unwritable) = %v, want tail open failure", err)
+	}
+}
+
+func TestStateKeepsWindowCommits(t *testing.T) {
+	t.Parallel()
+	valid := func() model.WindowCommit {
+		return model.WindowCommit{
+			Commit:  "abcd1234",
+			Windows: []uint64{3},
+			Files: map[string]model.UnexplainedFile{
+				"file.txt": {Blob: "abcd5678", Spans: []model.LineSpan{{Start: 1, End: 2}, {Start: 4, End: 4}}},
+			},
+			Added:   3,
+			Deleted: 1,
+		}
+	}
+	dataStore := New(t.TempDir())
+	state := model.NewState()
+	state.WindowCommits = []model.WindowCommit{valid()}
+	if err := dataStore.WriteState(state); err != nil {
+		t.Fatal(err)
+	}
+	got, err := dataStore.ReadState()
+	if err != nil || !reflect.DeepEqual(got.WindowCommits, state.WindowCommits) {
+		t.Fatalf("window commits = %+v, %v", got.WindowCommits, err)
+	}
+	withFile := func(file model.UnexplainedFile) func(*model.WindowCommit) {
+		return func(commit *model.WindowCommit) {
+			commit.Pending = map[string]model.UnexplainedFile{"file.txt": file}
+		}
+	}
+	for name, damage := range map[string]func(*model.WindowCommit){
+		"commit":         func(commit *model.WindowCommit) { commit.Commit = "bad" },
+		"no window":      func(commit *model.WindowCommit) { commit.Windows = nil },
+		"window 0":       func(commit *model.WindowCommit) { commit.Windows = []uint64{0} },
+		"empty path":     func(commit *model.WindowCommit) { commit.Files[""] = commit.Files["file.txt"] },
+		"blob":           withFile(model.UnexplainedFile{Blob: "bad"}),
+		"negative count": func(commit *model.WindowCommit) { commit.Deleted = -1 },
+		"span order": withFile(model.UnexplainedFile{
+			Blob: "abcd5678", Spans: []model.LineSpan{{Start: 2, End: 3}, {Start: 3, End: 4}},
+		}),
+		"reversed span": withFile(model.UnexplainedFile{Blob: "abcd5678", Spans: []model.LineSpan{{Start: 2, End: 1}}}),
+	} {
+		t.Run(name, func(t *testing.T) {
+			state := model.NewState()
+			commit := valid()
+			damage(&commit)
+			state.WindowCommits = []model.WindowCommit{commit}
+			if err := dataStore.WriteState(state); err == nil {
+				t.Fatal("WriteState accepted an invalid window commit")
+			}
+		})
 	}
 }

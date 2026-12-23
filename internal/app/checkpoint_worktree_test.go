@@ -1,7 +1,6 @@
 package app
 
 import (
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -72,26 +71,21 @@ func runLinkedWorktreeBlameFlow(t *testing.T, root, worktree string) string {
 	return stdout
 }
 
-func TestCheckpointRejectsPathsOutsideRepositoryWorktrees(t *testing.T) {
+func TestCheckpointSkipsPathsNoRepositoryHolds(t *testing.T) {
 	t.Parallel()
 	root := appRepo(t)
 	appWrite(t, root, "a.txt", "a1\n")
 	appCommit(t, root, "chore: init")
-	other := appRepo(t)
-	appWrite(t, other, "a.txt", "other\n")
-	appCommit(t, other, "chore: init")
+	outside := appResolvedDir(t)
+	appWrite(t, outside, "a.txt", "outside\n")
 
 	code, _, stderr, err := appRun(root, time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC),
-		strings.NewReader(factoryEditPayload(filepath.Join(other, "a.txt"))),
+		strings.NewReader(factoryEditPayload(filepath.Join(outside, "a.txt"))),
 		"checkpoint", "portable-factory", "--type", "ai", "--hook-input", "stdin")
 	if code != ExitSuccess || err != nil || !strings.Contains(stderr, "absolute path escapes the worktree") {
 		t.Fatalf("checkpoint = %d, %q, %v; want a skipped path", code, stderr, err)
 	}
-	for _, dir := range []string{root, other} {
-		if _, err := os.Stat(filepath.Join(dir, ".git", "attributed", "checkpoints.jsonl")); !os.IsNotExist(err) {
-			t.Fatalf("checkpoint log in %s: %v, want none", dir, err)
-		}
-	}
+	assertNoCheckpointLog(t, root)
 }
 
 // factoryEditPayload builds a Factory Edit hook payload for one absolute path.

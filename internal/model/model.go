@@ -66,6 +66,10 @@ type Attribution struct {
 	Model    string `json:"model,omitempty"`
 	Session  string `json:"session,omitempty"`
 	TS       string `json:"ts,omitempty"`
+	// Unexplained marks a line that is human only because no checkpoint
+	// explains it. It lives in memory while a commit is annotated and never
+	// reaches a note: State.WindowCommits keeps it as line spans.
+	Unexplained bool `json:"-"`
 }
 
 // Label renders one attribution as a stable single-token source label.
@@ -146,6 +150,39 @@ type State struct {
 	NotesVersion        int                          `json:"notes_version"`
 	Pending             PendingState                 `json:"pending"`
 	Lanes               map[string]map[string]uint64 `json:"lanes,omitempty"`
+	WindowCommits       []WindowCommit               `json:"window_commits,omitempty"`
+}
+
+// WindowCommit records a commit made while shell windows were open. Its
+// unexplained lines are noted as the commit author's, because nothing yet
+// proves that the agent's command wrote them. The shell_post of one of
+// Windows proves it and claims them.
+type WindowCommit struct {
+	Commit string `json:"commit"`
+	// Windows holds the sequence of every shell_pre that was open.
+	Windows []uint64 `json:"windows"`
+	// Files holds the unexplained lines of the commit, also of files that
+	// an earlier commit of the same windows changed.
+	Files map[string]UnexplainedFile `json:"files,omitempty"`
+	// Pending holds the unexplained lines of State.Pending.
+	Pending map[string]UnexplainedFile `json:"pending,omitempty"`
+	// Added and Deleted count the lines that the commit, and any commit it
+	// amends, added and removed without evidence. They go to the metrics of
+	// the session that claims the commit. A deletion leaves no line in Files.
+	Added   int `json:"added,omitempty"`
+	Deleted int `json:"deleted,omitempty"`
+}
+
+// UnexplainedFile locates the lines of one blob that no evidence explains.
+type UnexplainedFile struct {
+	Blob  string     `json:"blob"`
+	Spans []LineSpan `json:"spans"`
+}
+
+// LineSpan is an inclusive, one-based line interval.
+type LineSpan struct {
+	Start int `json:"start"`
+	End   int `json:"end"`
 }
 
 // NoteFile stores attribution for one committed blob.

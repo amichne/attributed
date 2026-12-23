@@ -105,7 +105,11 @@ func runRewrite(env *Env, command *command, args []string) (int, error) {
 		if flags.Arg(2) != "0" && flags.Arg(2) != "1" {
 			return commandUsageError(env, command, errors.New("post-checkout branch argument must be 0 or 1"))
 		}
-		result, err := provenance.HandlePostCheckout(repo, flags.Arg(0), flags.Arg(1))
+		handle := provenance.HandlePostCheckout
+		if flags.Arg(2) == "1" {
+			handle = provenance.HandleBranchCheckout
+		}
+		result, err := handle(repo, flags.Arg(0), flags.Arg(1))
 		if err != nil {
 			return ExitSuccess, nil
 		}

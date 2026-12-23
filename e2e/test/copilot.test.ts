@@ -133,6 +133,13 @@ test(`${runtime} with the setup hooks folder in hookDirectories attributes each 
   assert.deepEqual(result.blame, expectedBlame({ agent: "copilot", model: copilotModel, session: result.session }));
 });
 
+// Copilot denies a tool call when a pre-tool hook fails, so a failing hook
+// must cost the attribution, never the agent's edits.
+test(`${runtime} makes every edit while the binary is damaged`, async () => {
+  const result = await runScenario(copilotScript, copilotDriver("config-discovery"), "damaged");
+  assert.deepEqual(result.blame, expectedWithoutHooks());
+});
+
 // The SDK leaves enableConfigDiscovery off by default, and then the runtime
 // loads no hook files, so an application built on the SDK records nothing
 // unless it opts in. This pins that behavior: if a release starts running

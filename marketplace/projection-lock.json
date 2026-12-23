@@ -11,17 +11,17 @@
     "marketplace/harness/codex/git-attributed-setup.md": "1e215a8ff3f468e3aff69efc1b9b31bab0331d84042e06791d82b2037602243f",
     "marketplace/harness/copilot/git-attributed-setup.prompt.md": "fac1653ac857f6243c38519eaeb6b974b5a841256313e87cf13bef17f4ff4b6d",
     "marketplace/harness/cursor/git-attributed-setup.md": "37d4dede0ca38075debe3605ff34c9639987e7a6860c689cdfd507cfc0e6d63c",
-    "marketplace/harness/cursor/hooks.json": "7496f22d1b5557d5977c7082d9b72414f251e3c6d2f050dacc772f06229d0d57",
-    "marketplace/harness/gemini/settings.json": "f8951c6deb625ac7620dab4d0a934591b60c1c5424ada4c42f321d88599b482f",
+    "marketplace/harness/cursor/hooks.json": "ea49e8e82bd07f06f5321bf06e3167d1e973012c75facdf1e6d595b13d4f8939",
+    "marketplace/harness/gemini/settings.json": "90f3d1fa0951aa703114c0581b3b03be3222f07d8c4463fac0bea414c4781d74",
     "marketplace/harness/grok/git-attributed-setup.md": "debccf785a6c58c070f4031a085eeb74fd800493e72a5cd1a820aa96bd7a1a0d",
-    "marketplace/harness/grok/hooks.json": "c5272f68de45d632b1bee936d4c2d0497a890507a6432cc3116fae9736f1ce0e",
+    "marketplace/harness/grok/hooks.json": "f088709da80fbe50a59f97062f2d960bfa4f3ae84f23fde9b9986ac09fd16a5f",
     "marketplace/harness/opencode/git-attributed-setup.md": "1981e768622da3ee0906762be91c9e0735aec93f3cce7601874164d073b14ab6",
     "marketplace/harness/opencode/git-attributed.ts": "433cbce80965c5c1d22b7803cd9478ccb4c1f51dfbd16786c72a24b932ecc762",
     "marketplace/harness/vscode/git-attributed-setup.prompt.md": "eac3291deaddfba518b6f943e60def3245055472a8d0c9178b8acb613d9153e4",
     "marketplace/harness/windsurf/git-attributed-setup.md": "d8fd6f961815d9b55cdf1f2d0393ee5a7e852062accd60b5b2fce6f7331479be",
-    "marketplace/harness/windsurf/hooks.json": "dc91a753c371f0c38abf5e6b937976780122a13b84a59b6cca071b0c40ece967"
+    "marketplace/harness/windsurf/hooks.json": "b231271b15bf8567806190cbe875b4f12989d4e0fcce35b8d64b2c9dc7db18ad"
   },
   "pkl": "0.33.0",
-  "sourceSha": "56deae0762c5ee740471a054684ed61853399b5f05a39667d15152a9534e707d",
+  "sourceSha": "da3924362e703aca030fb5e9980b8af4a640e928563ea036a8aac42bb9d78700",
   "version": 1
 }

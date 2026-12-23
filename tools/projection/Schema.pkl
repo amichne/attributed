@@ -46,8 +46,16 @@ const local function tag(id: String, capture: Capture): String = "\(id)-\(captur
 /// Marks a projected hook so setup commands can recognize an installed one.
 const local function marker(tag: String): String = "# git-attributed-hook:\(tag)"
 
+/// The exit status a harness sees when a checkpoint fails. Status 2 blocks
+/// the tool call in most agents, and both a usage error and a damaged binary
+/// exit 2, so the binary's own status must not reach the agent. Copilot runs
+/// the VS Code hooks too and denies the call on every failure, so those two
+/// exit 0. The error on stderr stays.
+const local function failureStatus(id: String): Int =
+  if (id == "copilot" || id == "vscode") 0 else 1
+
 const local function posixCheckpoint(id: String, kind: Kind, tag: String): String =
-  "git-attributed checkpoint portable-\(id) --type \(kind) --hook-input stdin \(marker(tag))"
+  "git-attributed checkpoint portable-\(id) --type \(kind) --hook-input stdin || exit \(failureStatus(id)) \(marker(tag))"
 
 const local function powerShellCheckpoint(id: String, kind: Kind, tag: String): String =
   "& 'git-attributed' 'checkpoint' 'portable-\(id)' '--type' '\(kind)' '--hook-input' 'stdin' \(marker(tag))"

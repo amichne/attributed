@@ -4,7 +4,7 @@
 # Drives the real product flow against a throwaway repository: hooks,
 # checkpoints, annotation, blame, rebase and partial-commit regressions,
 # path edge cases, linked worktrees, verification, note sharing, and a
-# missing binary. Needs nothing beyond Git and POSIX tools.
+# missing or damaged binary. Needs nothing beyond Git and POSIX tools.
 #
 # Usage: ATTRIBUTED_BIN=/path/to/git-attributed scripts/smoke.sh
 
@@ -241,6 +241,44 @@ for WT in "$REPO/.worktrees/wt" "$WORK/wt-sibling"; do
   BLAME="$(cd "$WT" && "$BIN" blame wt.txt)"
   require "linked worktree blame" "$BLAME" "ai:factory/wt-model"
 done
+
+step "a commit inside a shell command, an amend, and a new branch keep the agent's lines"
+WINDOW="$WORK/window"
+git init -q "$WINDOW"
+git -C "$WINDOW" config user.name "Smoke Test"
+git -C "$WINDOW" config user.email "smoke@example.invalid"
+(cd "$WINDOW" && "$BIN" install-hooks --project --agent claude >/dev/null) || fail "window install-hooks"
+# shell_event TYPE ID records the start (human) or the end (ai) of a command.
+shell_event() {
+  printf '{"session_id":"w","transcript_path":"","tool_name":"Bash","tool_use_id":"%s"}' "$2" |
+    (cd "$WINDOW" && "$BIN" checkpoint claude --type "$1" --hook-input stdin) || fail "shell $1 checkpoint"
+}
+echo base >"$WINDOW/a.txt"
+git -C "$WINDOW" add a.txt
+git -C "$WINDOW" commit -qm base || fail "window base commit"
+shell_event human denied
+echo "written by a person" >>"$WINDOW/a.txt"
+git -C "$WINDOW" commit -qam person || fail "window person commit"
+shell_event human b1
+echo "committed by the command" >>"$WINDOW/a.txt"
+git -C "$WINDOW" commit -qam command || fail "window commit"
+shell_event ai b1
+shell_event human b2
+echo "amended later" >>"$WINDOW/a.txt"
+shell_event ai b2
+AMEND_OUT="$(git -C "$WINDOW" commit -qa --amend -m amended 2>&1)" || fail "window amend: $AMEND_OUT"
+[[ "$AMEND_OUT" != *warning* ]] || fail "the amend warned: $AMEND_OUT"
+BLAME="$(cd "$WINDOW" && "$BIN" blame a.txt)"
+require "person after a denied command" "$(grep "written by a person" <<<"$BLAME")" "human:smoke"
+require "commit inside a command" "$(grep "committed by the command" <<<"$BLAME")" "ai:claude/"
+require "amend after an edit" "$(grep "amended later" <<<"$BLAME")" "ai:claude/"
+shell_event human b3
+echo "written before the branch" >>"$WINDOW/a.txt"
+shell_event ai b3
+git -C "$WINDOW" checkout -qb topic || fail "window new branch"
+BRANCH_OUT="$(git -C "$WINDOW" commit -qam branch 2>&1)" || fail "window branch commit: $BRANCH_OUT"
+[[ "$BRANCH_OUT" != *warning* ]] || fail "the commit on a new branch warned: $BRANCH_OUT"
+require "commit on a new branch" "$(cd "$WINDOW" && "$BIN" blame a.txt | grep "written before the branch")" "ai:claude/"
 
 step "verification, interop exports, and removed commands"
 "$BIN" verify --deep >/dev/null || fail "verify deep"
@@ -553,10 +591,23 @@ QUIET_OUT="$({
   git -C "$QUIET" push -q origin HEAD:refs/heads/quiet
 } 2>&1)" || fail "Git failed without the binary: $QUIET_OUT"
 [[ -z "$QUIET_OUT" ]] || fail "Git printed hook errors without the binary: $QUIET_OUT"
-AGENT_HOOK="$(grep -o "command -v 'git-attributed'[^\"]*--type ai --hook-input stdin" "$QUIET/.claude/settings.json" | head -n 1)"
+AGENT_HOOK="$(grep -o "command -v 'git-attributed'[^\"]*--type ai --hook-input stdin[^\"]*" "$QUIET/.claude/settings.json" | head -n 1)"
 [[ -n "$AGENT_HOOK" ]] || fail "guarded Claude hook missing"
 AGENT_OUT="$(cd "$QUIET" && printf '{}' | PATH="/usr/bin:/bin" sh -c "$AGENT_HOOK" 2>&1)" || fail "Claude hook failed without the binary: $AGENT_OUT"
 [[ -z "$AGENT_OUT" ]] || fail "Claude hook printed without the binary: $AGENT_OUT"
+
+step "a damaged binary never blocks an agent and its error stays visible"
+# A shell runs a file the kernel cannot execute as a script, which exits 2,
+# and an agent reads status 2 as an order to block the tool call.
+BROKEN="$WORK/broken"
+mkdir -p "$BROKEN"
+printf 'damaged )\n' >"$BROKEN/git-attributed"
+chmod +x "$BROKEN/git-attributed"
+AGENT_STATUS=0
+AGENT_OUT="$(cd "$QUIET" && printf '{}' | PATH="$BROKEN:/usr/bin:/bin" COPILOT_CLI='' sh -c "$AGENT_HOOK" 2>&1)" || AGENT_STATUS=$?
+[[ "$AGENT_STATUS" == 1 && -n "$AGENT_OUT" ]] || fail "Claude hook with a damaged binary exited $AGENT_STATUS: $AGENT_OUT"
+(cd "$QUIET" && printf '{}' | PATH="$BROKEN:/usr/bin:/bin" COPILOT_CLI=1 sh -c "$AGENT_HOOK" 2>/dev/null) ||
+  fail "Copilot would deny a tool call when the binary is damaged"
 
 step "annotation resumes when the binary returns"
 cp "$BIN" "$MOVABLE"

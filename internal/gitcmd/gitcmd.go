@@ -85,6 +85,16 @@ func IsNotRepository(err error) bool {
 		strings.Contains(strings.ToLower(commandErr.Stderr), "not a git repository")
 }
 
+// isOutsideWorktree reports Git's refusal to name a worktree from a folder in
+// a Git directory or a bare repository.
+func isOutsideWorktree(err error) bool {
+	var commandErr *CommandError
+	return errors.As(err, &commandErr) &&
+		commandErr.Operation == discoverOp &&
+		commandErr.ExitCode == 128 &&
+		strings.Contains(strings.ToLower(commandErr.Stderr), "must be run in a work tree")
+}
+
 func (err *CommandError) Error() string {
 	if err.Stderr == "" {
 		return fmt.Sprintf("git %s failed with exit code %d", err.Operation, err.ExitCode)
@@ -295,6 +305,78 @@ func (repo *Repo) HeadReflogAction() (string, bool, error) {
 		(strings.HasSuffix(subject, ": Fast-forward") ||
 			strings.HasSuffix(subject, ": Fast-forward (no commit created; -m option ignored)"))
 	return action, fastForward, nil
+}
+
+// HeadSwitch is a checkout or switch that the HEAD reflog records. An empty
+// Source is a detached HEAD.
+type HeadSwitch struct {
+	Source string
+	At     time.Time
+}
+
+// LastSwitch returns the switch in the newest HEAD reflog entry. It reports
+// false when that entry is something else. git checkout without arguments
+// writes no entry, so an earlier switch can be reported again.
+func (repo *Repo) LastSwitch() (HeadSwitch, bool, error) {
+	out, err := repo.run("read HEAD reflog switch", nil,
+		"log", "-g", "-1", "--no-show-signature", "--date=unix", "--pretty=%gd %gs", "HEAD")
+	if err != nil {
+		return HeadSwitch{}, false, err
+	}
+	selector, subject, _ := strings.Cut(strings.TrimSpace(string(out)), " ")
+	names, switched := strings.CutPrefix(subject, "checkout: moving from ")
+	if !switched {
+		return HeadSwitch{}, false, nil
+	}
+	// A ref name holds no space, so the first one ends the name.
+	name, _, complete := strings.Cut(names, " to ")
+	if !complete {
+		return HeadSwitch{}, false, nil
+	}
+	seconds, err := strconv.ParseInt(strings.TrimSuffix(strings.TrimPrefix(selector, "HEAD@{"), "}"), 10, 64)
+	if err != nil {
+		return HeadSwitch{}, false, fmt.Errorf("git returned an invalid reflog time: %w", err)
+	}
+	last := HeadSwitch{At: time.Unix(seconds, 0)}
+	if model.ValidObjectID(name) {
+		return last, true, nil
+	}
+	last.Source, err = localBranch(name)
+	return last, err == nil, err
+}
+
+// StashedFrom returns the branch ref that a stash was made on, or an empty
+// ref for a detached HEAD. It reports false when the stash message does not
+// have the form that git stash writes.
+func (repo *Repo) StashedFrom(stash string) (string, bool, error) {
+	if !model.ValidObjectID(stash) {
+		return "", false, errors.New("invalid stash object ID")
+	}
+	out, err := repo.run("read stash branch", nil, "log", "-1", "--no-show-signature", "--pretty=%s", stash)
+	if err != nil {
+		return "", false, err
+	}
+	subject := strings.TrimPrefix(strings.TrimSpace(string(out)), "WIP on ")
+	subject = strings.TrimPrefix(subject, "On ")
+	// A ref name holds no colon, so the first one ends the name.
+	source, _, complete := strings.Cut(subject, ": ")
+	if !complete {
+		return "", false, nil
+	}
+	if source == "(no branch)" {
+		return "", true, nil
+	}
+	ref, err := localBranch(source)
+	return ref, err == nil, err
+}
+
+// localBranch returns the full ref of a short branch name that Git logged.
+func localBranch(name string) (string, error) {
+	ref := "refs/heads/" + name
+	if err := model.ValidateBranchRef(ref); err != nil {
+		return "", err
+	}
+	return ref, nil
 }
 
 // Changes returns changed paths for commit relative to its first parent.

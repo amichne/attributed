@@ -128,16 +128,18 @@ func baseRewrite(branchRef string, bases map[string]string) checkpointRewrite {
 	}
 }
 
-// CheckpointMove is the new base commit, lane, and optional file subset of
-// one checkpoint. A nil Files slice keeps every file.
+// CheckpointMove is the new base commit, branch context, lane, and optional
+// file subset of one checkpoint. An empty BranchRef is a detached HEAD. A nil
+// Files slice keeps every file.
 type CheckpointMove struct {
 	BaseCommit string
+	BranchRef  string
 	LaneID     string
 	Files      []model.Snapshot
 }
 
-// MoveCheckpoints rewrites the base commit, lane, and optional files of the
-// listed records.
+// MoveCheckpoints rewrites the base commit, branch, lane, and optional files
+// of the listed records.
 // Every listed record must be on branchRef.
 func (store Store) MoveCheckpoints(branchRef string, moves map[uint64]CheckpointMove) error {
 	if len(moves) == 0 {
@@ -183,6 +185,9 @@ func validateCheckpointMoves(moves map[uint64]CheckpointMove) ([]uint64, error) 
 		if !model.ValidObjectID(move.BaseCommit) {
 			return nil, fmt.Errorf("move target for checkpoint %d is not a valid object ID", seq)
 		}
+		if err := model.ValidateBranchRef(move.BranchRef); err != nil {
+			return nil, fmt.Errorf("move branch for checkpoint %d: %w", seq, err)
+		}
 		if err := model.ValidateCheckpointLaneID(move.LaneID); err != nil {
 			return nil, fmt.Errorf("move lane for checkpoint %d is not a branch lane", seq)
 		}
@@ -203,10 +208,12 @@ func moveRewrite(branchRef string, moves map[uint64]CheckpointMove, found map[ui
 			return record, false, fmt.Errorf("checkpoint %d is outside branch context %q", record.Seq, branchRef)
 		}
 		filesChanged := move.Files != nil && !slices.Equal(record.Files, move.Files)
-		if record.BaseCommit == move.BaseCommit && record.LaneID == move.LaneID && !filesChanged {
+		if record.BaseCommit == move.BaseCommit && record.BranchRef == move.BranchRef &&
+			record.LaneID == move.LaneID && !filesChanged {
 			return record, false, nil
 		}
 		record.BaseCommit = move.BaseCommit
+		record.BranchRef = move.BranchRef
 		record.LaneID = move.LaneID
 		if move.Files != nil {
 			record.Files = move.Files
@@ -894,6 +901,38 @@ func validateState(state model.State) error {
 		}
 		if err := model.ValidateRanges(file.Ranges, lineCount); err != nil {
 			return fmt.Errorf("pending file %q: %w", path, err)
+		}
+	}
+	for _, commit := range state.WindowCommits {
+		if err := validateWindowCommit(commit); err != nil {
+			return fmt.Errorf("window commit %q: %w", commit.Commit, err)
+		}
+	}
+	return nil
+}
+
+func validateWindowCommit(commit model.WindowCommit) error {
+	if !model.ValidObjectID(commit.Commit) {
+		return errors.New("commit is invalid")
+	}
+	if len(commit.Windows) == 0 || slices.Contains(commit.Windows, 0) {
+		return errors.New("window sequence is missing or 0")
+	}
+	if commit.Added < 0 || commit.Deleted < 0 {
+		return errors.New("line count is negative")
+	}
+	for _, files := range []map[string]model.UnexplainedFile{commit.Files, commit.Pending} {
+		for path, file := range files {
+			if path == "" || !model.ValidObjectID(file.Blob) {
+				return fmt.Errorf("file %q has an invalid path or blob", path)
+			}
+			previous := 0
+			for _, span := range file.Spans {
+				if span.Start <= previous || span.End < span.Start {
+					return fmt.Errorf("file %q has unordered line spans", path)
+				}
+				previous = span.End
+			}
 		}
 	}
 	return nil

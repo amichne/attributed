@@ -50,7 +50,7 @@ Setup adds a marked block to each Git hook below. Your own code in the same hook
 | `post-commit` | Annotates the new commit |
 | `post-merge` | Annotates merge commits, and fetches the notes of pulled commits |
 | `post-rewrite` | Carries attribution through amend and rebase, and fetches the notes of pulled commits |
-| `post-checkout` | Follows branch switches |
+| `post-checkout` | Follows branch switches, and moves the evidence of uncommitted edits to a branch at the same commit |
 | `reference-transaction` | Follows ref moves outside commits, such as `git reset` and `git stash` |
 | `pre-push` | Merges and pushes `refs/notes/attributed`. `--local-notes` skips it |
 

@@ -15,6 +15,87 @@ type WorktreePaths struct {
 	Paths []string
 }
 
+// OwnedPaths is what RouteOwnedPaths found for a list of hook paths. Every
+// input path is in exactly one field.
+type OwnedPaths struct {
+	// Routes holds the paths of each worktree, in root order.
+	Routes []WorktreePaths
+	// Unowned holds the paths no worktree holds, and relative paths, which
+	// name no file without a repository.
+	Unowned []string
+	// Warnings names each path whose repository Git refused to open.
+	Warnings []string
+}
+
+// RouteOwnedPaths groups absolute hook paths by the worktree that holds each
+// file, whichever repository that is. An agent session can run in a folder
+// that holds several clones, or edit a second repository, so the session's
+// folder does not decide where an edit belongs.
+func RouteOwnedPaths(paths []string) OwnedPaths {
+	var owned OwnedPaths
+	found := map[string]worktreeLookup{}
+	byRoot := map[string]int{}
+	for _, path := range paths {
+		dir, ok := holdingDirectory(path)
+		if !ok {
+			owned.Unowned = append(owned.Unowned, path)
+			continue
+		}
+		lookup, seen := found[dir]
+		if !seen {
+			lookup.repo, lookup.err = Discover(dir)
+			found[dir] = lookup
+		}
+		switch {
+		case lookup.err == nil:
+			index, routed := byRoot[lookup.repo.Root]
+			if !routed {
+				index = len(owned.Routes)
+				byRoot[lookup.repo.Root] = index
+				owned.Routes = append(owned.Routes, WorktreePaths{Repo: lookup.repo})
+			}
+			owned.Routes[index].Paths = append(owned.Routes[index].Paths, path)
+		case IsNotRepository(lookup.err) || isOutsideWorktree(lookup.err):
+			owned.Unowned = append(owned.Unowned, path)
+		default:
+			owned.Warnings = append(owned.Warnings, fmt.Sprintf("skipped %q: %v", path, lookup.err))
+		}
+	}
+	sort.Slice(owned.Routes, func(i, j int) bool {
+		return owned.Routes[i].Repo.Root < owned.Routes[j].Repo.Root
+	})
+	return owned
+}
+
+type worktreeLookup struct {
+	repo *Repo
+	err  error
+}
+
+// holdingDirectory returns the innermost existing directory above an
+// absolute path, with symlinks resolved. A new file's own directory may not
+// exist before the agent writes it. ok is false for a relative path and for
+// one that cannot be resolved.
+func holdingDirectory(path string) (dir string, ok bool) {
+	native := filepath.FromSlash(path)
+	if !filepath.IsAbs(native) || strings.ContainsRune(path, 0) {
+		return "", false
+	}
+	resolved, err := resolvePathAliases(filepath.Clean(native))
+	if err != nil {
+		return "", false
+	}
+	for dir = filepath.Dir(resolved); ; dir = filepath.Dir(dir) {
+		info, err := os.Stat(dir)
+		if err == nil && info.IsDir() {
+			return dir, true
+		}
+		if dir == filepath.Dir(dir) {
+			return "", false
+		}
+	}
+}
+
 // worktreeRoots returns the resolved root of every worktree of the
 // repository that exists on disk. Bare entries and worktrees whose directory
 // is gone are left out.
@@ -70,14 +151,16 @@ func parseWorktreeList(out []byte) ([]string, error) {
 	return roots, nil
 }
 
-// RouteWorktreePaths groups hook paths by the worktree of this repository
-// that owns them, so a hook that runs in one worktree can record an edit in
-// another. A path inside another worktree, including a linked worktree
+// RouteWorktreePaths groups hook paths by the worktree that owns them, so a
+// hook that runs in one worktree can record an edit in another. A path
+// inside another worktree of this repository, including a linked worktree
 // nested in this one, moves there in the form the owner's own hook would
-// send, so the owner still sees its symlink components. Every other path
-// stays with this worktree unchanged, where the usual checks accept or
-// reject it. A path whose worktree fails verification is skipped with a
-// warning. This worktree comes first, the others follow in root order.
+// send, so the owner still sees its symlink components. An absolute path
+// outside this repository's worktrees goes to the repository that holds it.
+// Every other path stays with this worktree unchanged, where the usual
+// checks accept or reject it. A path whose worktree fails verification is
+// skipped with a warning. This worktree comes first, then the repository's
+// other worktrees, then other repositories, each in root order.
 func (repo *Repo) RouteWorktreePaths(paths []string) ([]WorktreePaths, []string, error) {
 	if len(paths) == 0 {
 		return nil, nil, nil
@@ -96,14 +179,20 @@ func (repo *Repo) RouteWorktreePaths(paths []string) ([]WorktreePaths, []string,
 	roots = append(roots, current)
 	local := WorktreePaths{Repo: repo}
 	moved := map[string][]string{}
+	var outside []string
 	for _, path := range paths {
 		owner, routed := pathOwner(path, current, roots)
-		if owner == "" || owner == current {
+		switch owner {
+		case "":
+			outside = append(outside, path)
+		case current:
 			local.Paths = append(local.Paths, path)
-			continue
+		default:
+			moved[owner] = append(moved[owner], routed)
 		}
-		moved[owner] = append(moved[owner], routed)
 	}
+	elsewhere := RouteOwnedPaths(outside)
+	local.Paths = append(local.Paths, elsewhere.Unowned...)
 	var routes []WorktreePaths
 	if len(local.Paths) > 0 {
 		routes = append(routes, local)
@@ -124,7 +213,7 @@ func (repo *Repo) RouteWorktreePaths(paths []string) ([]WorktreePaths, []string,
 		}
 		routes = append(routes, WorktreePaths{Repo: target, Paths: moved[owner]})
 	}
-	return routes, warnings, nil
+	return append(routes, elsewhere.Routes...), append(warnings, elsewhere.Warnings...), nil
 }
 
 // pathOwner returns the innermost worktree root that contains the resolved

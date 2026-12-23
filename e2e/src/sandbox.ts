@@ -47,6 +47,11 @@ export type Sandbox = {
   readonly attributed: (args: readonly string[]) => string;
   readonly write: (file: string, text: string) => void;
   readonly read: (file: string) => string;
+  /**
+   * Replaces the installed binary with a file the kernel cannot execute, as
+   * an interrupted download or a wrong build does. Returns the repair.
+   */
+  readonly damageBinary: () => () => void;
   readonly remove: () => void;
 };
 
@@ -63,7 +68,8 @@ export function createSandbox(binary: AttributedBinary, egress: EgressGuard): Sa
   for (const dir of [home, repo, bin, tmp, path.join(home, ".config", "git")]) fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(path.join(home, ".config", "git", "config"), "");
   // Users run `git attributed`, which Git finds on PATH.
-  fs.symlinkSync(binary, path.join(bin, "git-attributed"));
+  const installed = path.join(bin, "git-attributed");
+  fs.symlinkSync(binary, installed);
 
   const env = childEnv({ home, bin, tmp, codexHome, copilotHome, proxy: egress.proxyUrl });
   const run = (command: string, args: readonly string[]): string =>
@@ -93,6 +99,15 @@ export function createSandbox(binary: AttributedBinary, egress: EgressGuard): Sa
     attributed: (args) => run("git", ["attributed", ...args]),
     write: (file, text) => fs.writeFileSync(path.join(repo, file), text),
     read: (file) => fs.readFileSync(path.join(repo, file), "utf8"),
+    damageBinary: () => {
+      fs.unlinkSync(installed);
+      // A shell runs such a file as a script and exits 2 on its first line.
+      fs.writeFileSync(installed, "damaged )\n", { mode: 0o755 });
+      return () => {
+        fs.unlinkSync(installed);
+        fs.symlinkSync(binary, installed);
+      };
+    },
     remove: () => fs.rmSync(root, { recursive: true, force: true }),
   };
 }

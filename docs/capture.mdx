@@ -17,13 +17,13 @@ Attributed records what the agent reports about its own edits, at the moment it 
   <Step title="The agent reports the edit">
     Each supported agent calls a hook before and after a file edit or shell command. The hook event names the tool, the files, the session, and usually the model. Attributed reads it from stdin.
 
-    A shell command, or an MCP tool in Claude Code or Codex, can write any file without naming it. For those, Attributed snapshots every changed file in the worktree before and after the call, and the files that changed in between belong to the agent. Claude Code reports a command that exits non-zero as a failure, so its writes are recorded from the failure hook too.
+    A shell command, or an MCP tool in Claude Code or Codex, can write any file without naming it. For those, Attributed snapshots every changed file in the worktree before and after the call, and the files that changed in between belong to the agent. Claude Code reports a command that exits non-zero as a failure, so its writes are recorded from the failure hook too. When the command makes a commit, the lines it wrote are noted as the commit author's until the command ends, and then as the agent's.
   </Step>
   <Step title="Attributed snapshots the file">
     Before the edit, the file is stored as a Git blob: that is the human baseline. After the edit, the new content is stored again. Both snapshots and the event metadata are appended to a local checkpoint log in the Git directory.
   </Step>
   <Step title="The commit is annotated">
-    After Git records the commit, the `post-commit` hook replays the pending checkpoints against the committed blobs. Lines that match an agent snapshot are attributed to that agent session. Lines a person changed afterward become human overrides. Everything else belongs to the commit author.
+    After Git records the commit, the `post-commit` hook replays the pending checkpoints against the committed blobs. Lines that match an agent snapshot are attributed to that agent session. Agent lines that a later hook saw a person change become human overrides. Everything else belongs to the commit author.
   </Step>
   <Step title="The note travels with the commit">
     The result is written to `refs/notes/attributed`. The `pre-push` hook shares it with the remote you push to, and rewrite hooks carry it through amend, rebase, reset, and stash.

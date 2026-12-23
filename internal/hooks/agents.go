@@ -142,6 +142,39 @@ type agentEvents struct {
 	// windowMatchers match tools whose changes are found by comparing the
 	// worktree before and after the call.
 	windowMatchers []string
+	// onFailure ends every hook command of the agent.
+	onFailure failureStatus
+}
+
+// failureStatus is the shell clause that sets a hook's exit status when the
+// checkpoint fails. The binary's own status must not reach the agent: 2
+// blocks the tool call in most agents, and a usage error, a release that
+// does not know the command line, and a damaged binary that the shell tries
+// to run as a script all exit 2. The error on stderr stays.
+type failureStatus string
+
+const (
+	// reportFailure exits 1, which these agents show without blocking.
+	reportFailure failureStatus = " || exit 1"
+	// allowDespiteFailure exits 0, because Copilot denies the tool call on
+	// every other status.
+	allowDespiteFailure failureStatus = " || exit 0"
+	// reportFailureOutsideCopilot is for a hook file that Copilot also runs.
+	// Copilot sets COPILOT_CLI for its hooks, and test fails without an
+	// argument.
+	reportFailureOutsideCopilot failureStatus = " || test ${COPILOT_CLI:+copilot} || exit 1"
+)
+
+// cutFailureStatus returns the command without its failure clause, or the
+// command unchanged when an earlier release wrote it without one.
+func cutFailureStatus(command string) string {
+	// The longer clause ends like reportFailure, so it is cut first.
+	for _, clause := range []failureStatus{reportFailureOutsideCopilot, reportFailure, allowDespiteFailure} {
+		if inner, ok := strings.CutSuffix(command, string(clause)); ok {
+			return inner
+		}
+	}
+	return command
 }
 
 func eventsFor(agent string) agentEvents {
@@ -151,6 +184,7 @@ func eventsFor(agent string) agentEvents {
 			pre: "PreToolUse", post: "PostToolUse",
 			editMatchers:   []string{"Edit|Create|ApplyPatch"},
 			windowMatchers: []string{claudeShellMatcher},
+			onFailure:      reportFailure,
 		}
 	case "claude":
 		// A Bash command that exits non-zero ends in PostToolUseFailure, not
@@ -159,6 +193,7 @@ func eventsFor(agent string) agentEvents {
 			pre: "PreToolUse", post: "PostToolUse", failure: "PostToolUseFailure",
 			editMatchers:   []string{"Write|Edit|MultiEdit", "NotebookEdit"},
 			windowMatchers: []string{claudeShellMatcher, mcpMatcher},
+			onFailure:      reportFailureOutsideCopilot,
 		}
 	case "codex":
 		// Codex matchers are regular expressions on tool_name.
@@ -166,6 +201,7 @@ func eventsFor(agent string) agentEvents {
 			pre: "PreToolUse", post: "PostToolUse",
 			editMatchers:   []string{"^apply_patch$"},
 			windowMatchers: []string{"^Bash$", mcpMatcher},
+			onFailure:      reportFailure,
 		}
 	case "copilot":
 		// Copilot anchors its matchers to the whole tool name.
@@ -173,6 +209,7 @@ func eventsFor(agent string) agentEvents {
 			pre: "preToolUse", post: "postToolUse",
 			editMatchers:   []string{"apply_patch|create|edit|write|str_replace_editor"},
 			windowMatchers: []string{"bash|powershell"},
+			onFailure:      allowDespiteFailure,
 		}
 	case "devin":
 		// Devin matchers are unanchored regular expressions on tool_name.
@@ -180,6 +217,7 @@ func eventsFor(agent string) agentEvents {
 			pre: "PreToolUse", post: "PostToolUse",
 			editMatchers:   []string{"^(edit|write|apply_patch|notebook_edit)$"},
 			windowMatchers: []string{"^exec$"},
+			onFailure:      reportFailure,
 		}
 	}
 	return agentEvents{}

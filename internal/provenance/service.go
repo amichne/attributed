@@ -2,9 +2,11 @@
 package provenance
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -38,12 +40,13 @@ type CaptureResult struct {
 	Warnings []string
 }
 
-// CaptureEvent records one normalized agent event. Edit paths are recorded
-// in the worktree of the repository that owns them, so a hook that runs in
-// one worktree still records an agent edit in another. Shell events stay
-// with repo because their paths come from its own dirty state.
+// CaptureEvent records one normalized agent event of a session that works in
+// repo. Edit paths are recorded in the worktree that owns them, so a hook
+// that runs in one worktree still records an agent edit in another, or in
+// another repository. Shell events stay with repo because their paths come
+// from its own dirty state.
 func CaptureEvent(repo *gitcmd.Repo, event preset.Event, now time.Time) (CaptureResult, error) {
-	if (event.Kind != "" && event.Kind != model.CheckpointKindEdit) || len(event.Paths) == 0 {
+	if !namesEditedFiles(event) {
 		return Capture(repo, event, now)
 	}
 	routes, warnings, err := repo.RouteWorktreePaths(event.Paths)
@@ -52,22 +55,57 @@ func CaptureEvent(repo *gitcmd.Repo, event preset.Event, now time.Time) (Capture
 	}
 	result := CaptureResult{Warnings: warnings}
 	for _, route := range routes {
-		routed := event
-		routed.Paths = route.Paths
-		captured, err := Capture(route.Repo, routed, now)
 		prefix := ""
 		if route.Repo != repo {
 			prefix = fmt.Sprintf("worktree %q: ", route.Repo.Root)
 		}
-		if err != nil {
-			return CaptureResult{}, fmt.Errorf("%s%w", prefix, err)
-		}
-		result.Recorded += captured.Recorded
-		for _, warning := range captured.Warnings {
-			result.Warnings = append(result.Warnings, prefix+warning)
+		if err := result.captureRoute(route, prefix, event, now); err != nil {
+			return CaptureResult{}, err
 		}
 	}
 	return result, nil
+}
+
+// CaptureEventOutsideRepository records one normalized agent event of a
+// session whose folder no repository holds. Each edited file is recorded in
+// the repository that holds it. A shell event names no files, and without a
+// repository there is no dirty state to read, so it records nothing.
+func CaptureEventOutsideRepository(event preset.Event, now time.Time) (CaptureResult, error) {
+	if !namesEditedFiles(event) {
+		return CaptureResult{}, nil
+	}
+	owned := gitcmd.RouteOwnedPaths(event.Paths)
+	result := CaptureResult{Warnings: owned.Warnings}
+	for _, route := range owned.Routes {
+		prefix := fmt.Sprintf("worktree %q: ", route.Repo.Root)
+		if err := result.captureRoute(route, prefix, event, now); err != nil {
+			return CaptureResult{}, err
+		}
+	}
+	return result, nil
+}
+
+// namesEditedFiles reports whether the event is an edit with its paths,
+// which decide where it is recorded.
+func namesEditedFiles(event preset.Event) bool {
+	return (event.Kind == "" || event.Kind == model.CheckpointKindEdit) && len(event.Paths) > 0
+}
+
+// captureRoute records the event's files that one worktree owns and adds
+// the outcome to result. prefix names the worktree in messages.
+func (result *CaptureResult) captureRoute(
+	route gitcmd.WorktreePaths, prefix string, event preset.Event, now time.Time,
+) error {
+	event.Paths = route.Paths
+	captured, err := Capture(route.Repo, event, now)
+	if err != nil {
+		return fmt.Errorf("%s%w", prefix, err)
+	}
+	result.Recorded += captured.Recorded
+	for _, warning := range captured.Warnings {
+		result.Warnings = append(result.Warnings, prefix+warning)
+	}
+	return nil
 }
 
 // Capture records one normalized agent event in repo.
@@ -105,11 +143,11 @@ func Capture(repo *gitcmd.Repo, event preset.Event, now time.Time) (CaptureResul
 		return CaptureResult{}, fmt.Errorf("validate event identifier: %w", err)
 	}
 	dataStore := store.New(repo.GitDir)
-	held, err := lock.Acquire(dataStore.LockPath(), lockTimeout)
+	release, err := lockCapture(repo, dataStore, kind)
 	if err != nil {
 		return CaptureResult{}, err
 	}
-	defer held.Release()
+	defer release()
 
 	records, logWarnings, err := dataStore.ReadCheckpoints()
 	if err != nil {
@@ -135,6 +173,7 @@ func Capture(repo *gitcmd.Repo, event preset.Event, now time.Time) (CaptureResul
 	laneID := currentCheckpointLaneID(records, state, branchRef, head, seq)
 	paths := append([]string(nil), event.Paths...)
 	var before model.Checkpoint
+	claimedCommits := false
 	if kind == model.CheckpointKindShellPre {
 		var err error
 		paths, err = shellDirtyPaths(repo)
@@ -152,11 +191,25 @@ func Capture(repo *gitcmd.Repo, event preset.Event, now time.Time) (CaptureResul
 			warnings = append(warnings, "ignored shell_post without a matching shell_pre")
 			return CaptureResult{Warnings: warnings}, nil
 		}
-		if before.BaseCommit != head || before.BranchRef != branchRef {
+		author := attribution
+		author.TS = now.UTC().Format(time.RFC3339Nano)
+		claimed, committed, err := claimWindow(repo, dataStore, state, before, head, author)
+		if err != nil {
+			return CaptureResult{}, err
+		}
+		claimedCommits = committed
+		if committed {
+			state, before = claimed.state, claimed.before
+			warnings = append(warnings, claimed.warnings...)
+			if !claimed.current {
+				// The command moved HEAD after its last commit, so nothing
+				// shows what it wrote since then.
+				return CaptureResult{Warnings: warnings}, nil
+			}
+		} else if before.BaseCommit != head || before.BranchRef != branchRef {
 			warnings = append(warnings, "ignored shell_post with a different base or branch context")
 			return CaptureResult{Warnings: warnings}, nil
 		}
-		var err error
 		paths, err = shellPostPaths(repo, before)
 		if err != nil {
 			if errors.Is(err, errShellPathLimit) {
@@ -235,8 +288,10 @@ func Capture(repo *gitcmd.Repo, event preset.Event, now time.Time) (CaptureResul
 	// A shell command that changed nothing, like most read-only commands,
 	// leaves no evidence. Its shell_pre only repeats human worktree state
 	// that the next checkpoint or the commit fallback attributes the same
-	// way, so the pair goes away instead of filling the queue.
-	if len(snapshots) == 0 && kind == model.CheckpointKindShellPost {
+	// way, so the pair goes away instead of filling the queue. A window that
+	// made a commit keeps both: the commit consumed its shell_pre, and the
+	// next checkpoint must not get a consumed sequence number.
+	if len(snapshots) == 0 && kind == model.CheckpointKindShellPost && !claimedCommits {
 		if _, err := dataStore.DropCheckpointRecords(map[uint64]bool{before.Seq: true}); err != nil {
 			return CaptureResult{}, fmt.Errorf("drop unchanged shell_pre: %w", err)
 		}
@@ -331,6 +386,17 @@ func shellPostPaths(repo *gitcmd.Repo, before model.Checkpoint) ([]string, error
 }
 
 func shellPreForPost(records []model.Checkpoint, eventID string) (model.Checkpoint, bool) {
+	unpaired := unpairedShellPre(records)
+	index := latestShellPreIndex(unpaired, eventID, eventID != "")
+	if index < 0 {
+		return model.Checkpoint{}, false
+	}
+	return unpaired[index], true
+}
+
+// unpairedShellPre returns the shell_pre records without a shell_post, in
+// order: commands that still run, and commands that were denied.
+func unpairedShellPre(records []model.Checkpoint) []model.Checkpoint {
 	var unpaired []model.Checkpoint
 	for _, record := range records {
 		switch record.Kind {
@@ -343,11 +409,7 @@ func shellPreForPost(records []model.Checkpoint, eventID string) (model.Checkpoi
 			}
 		}
 	}
-	index := latestShellPreIndex(unpaired, eventID, eventID != "")
-	if index < 0 {
-		return model.Checkpoint{}, false
-	}
-	return unpaired[index], true
+	return unpaired
 }
 
 func latestShellPreIndex(records []model.Checkpoint, eventID string, requireID bool) int {
@@ -525,32 +587,47 @@ func Annotate(repo *gitcmd.Repo) (AnnotateResult, error) {
 	if len(parents) > 0 {
 		parent = parents[0]
 	}
+	changes, err := repo.Changes(head, parent)
+	if err != nil {
+		return AnnotateResult{}, err
+	}
+	origin, err := originOf(repo, head, parent, action, changes)
+	if err != nil {
+		return AnnotateResult{}, err
+	}
+	base := origin.base
+	if origin.amends(parent) && state.LastAnnotatedCommit != "" && state.LastAnnotatedCommit != base {
+		// The replaced commit's note is the evidence. A boundary on another
+		// line of history, and what was pending there, says nothing about it.
+		state.LastAnnotatedCommit = ""
+		state.Pending = model.PendingState{}
+	}
 	resumed := false
-	if state.LastAnnotatedCommit != "" && state.LastAnnotatedCommit != parent && parent != "" {
+	if state.LastAnnotatedCommit != "" && state.LastAnnotatedCommit != base && base != "" {
 		// The hooks missed commits on this line of history, for example while
 		// git-attributed was not installed. Those commits keep no notes.
 		// Resume as on a repository with existing history, and drop the
 		// unstaged remainder recorded against the old boundary, because the
 		// missed commits may have changed it. Checkpoints from before the gap
 		// no longer match HEAD's parent, so they park instead of applying.
-		if base, err := repo.MergeBase(state.LastAnnotatedCommit, parent); err == nil && base == state.LastAnnotatedCommit {
+		if base, err := repo.MergeBase(state.LastAnnotatedCommit, base); err == nil && base == state.LastAnnotatedCommit {
 			warnings = append(warnings, "resuming attribution after commits that were not annotated; they have no notes")
 			state.LastAnnotatedCommit = ""
 			state.Pending = model.PendingState{}
 			resumed = true
 		}
 	}
-	if state.LastAnnotatedCommit != "" && state.LastAnnotatedCommit != parent {
-		return AnnotateResult{}, fmt.Errorf("commit gap or divergent history: last annotated %s, HEAD parent %s", state.LastAnnotatedCommit, parent)
+	if state.LastAnnotatedCommit != "" && state.LastAnnotatedCommit != base {
+		return AnnotateResult{}, fmt.Errorf("commit gap or divergent history: last annotated %s, HEAD parent %s", state.LastAnnotatedCommit, base)
 	}
 	// A parent note fetched after HEAD moved, such as another clone's note
 	// for a pulled commit, continues attribution even though the boundary
 	// is empty.
-	if !resumed && state.LastAnnotatedCommit == "" && parent != "" && annotationBoundary(repo, parent) == "" {
+	if !resumed && state.LastAnnotatedCommit == "" && base != "" && annotationBoundary(repo, base) == "" {
 		warnings = append(warnings, "initializing attribution on a repository with existing history")
 	}
 
-	selection, err := selectRecords(records, state, branchRef, parent, head)
+	selection, err := selectRecords(records, state, branchRef, origin.evidenceBases(), head)
 	if err != nil {
 		return AnnotateResult{}, err
 	}
@@ -565,18 +642,13 @@ func Annotate(repo *gitcmd.Repo) (AnnotateResult, error) {
 			"parked %d checkpoints in %d unrelated branch contexts; they stay protected and resume when their branch and base return",
 			parkedCount, len(selection.Parked)))
 	}
-	changes, err := repo.Changes(head, parent)
-	if err != nil {
-		return AnnotateResult{}, err
-	}
-	changedByPath := make(map[string]gitcmd.Change, len(changes))
-	for _, change := range changes {
-		changedByPath[change.Path] = change
-	}
-	allRecords := make([]model.Checkpoint, 0, len(active)+len(carry))
-	allRecords = append(allRecords, active...)
-	allRecords = append(allRecords, carry...)
-	paths := collectPaths(allRecords, state, changedByPath)
+	windows := openWindowsFor(records, state, origin.evidenceBases(), branchRef)
+	changedByPath := changesByPath(changes)
+	deltaByPath := changesByPath(origin.deltas)
+	evidence := slices.Concat(active, windows.foreign)
+	slices.SortFunc(evidence, func(a, b model.Checkpoint) int { return cmp.Compare(a.Seq, b.Seq) })
+	allRecords := slices.Concat(evidence, carry)
+	paths := collectPaths(allRecords, state, changedByPath, deltaByPath)
 	note := model.Note{
 		Version: model.NoteVersion,
 		Files:   map[string]model.NoteFile{},
@@ -591,11 +663,19 @@ func Annotate(repo *gitcmd.Repo) (AnnotateResult, error) {
 	// stays untracked, including for the pending worktree projection: the
 	// merge result must not become human attribution on the next commit.
 	// Lines a merge takes from its other parents keep their attribution
-	// there.
+	// there. An amend of a noted merge starts from the merge's own note, so
+	// what it adds is new.
+	merges := len(parents) > 1 && !origin.amends(parent)
 	contentFallback := model.Attribution{Author: model.AuthorHuman, Identity: identity}
-	if len(parents) > 1 {
+	if merges {
 		contentFallback = model.Attribution{Author: model.AuthorUntracked}
 		warnings = append(warnings, "merge commit takes attribution from its parents; unmatched content is untracked")
+	}
+	contentFallback.Unexplained = !windows.none() && commandCanAuthor(action, merges)
+	waiting := model.WindowCommit{
+		Commit:  head,
+		Files:   map[string]model.UnexplainedFile{},
+		Pending: map[string]model.UnexplainedFile{},
 	}
 
 	// A large merge touches hundreds of paths. Batched lookups keep the
@@ -603,28 +683,29 @@ func Annotate(repo *gitcmd.Repo) (AnnotateResult, error) {
 	// failed one leaves the paths to their own Git commands.
 	defer repo.StartBatch()()
 	treePaths := append([]string(nil), paths...)
-	for _, change := range changes {
+	for _, change := range origin.deltas {
 		if change.OldPath != "" {
 			treePaths = append(treePaths, change.OldPath)
 		}
 	}
-	if parent != "" {
-		_ = repo.PrefetchBlobIDs(parent, treePaths)
+	if base != "" {
+		_ = repo.PrefetchBlobIDs(base, treePaths)
 	}
 	_ = repo.PrefetchBlobIDs(head, paths)
 	repo.PrefetchIgnored(paths)
 	finder := notes.NewFinder(repo)
 	for _, path := range paths {
 		change, changed := changedByPath[path]
+		delta, moved := deltaByPath[path]
 		sourcePath := path
-		if changed && change.OldPath != "" {
-			sourcePath = change.OldPath
+		if delta.OldPath != "" {
+			sourcePath = delta.OldPath
 		}
 		initialPath := sourcePath
 		if _, ok := state.Pending.Files[path]; ok {
 			initialPath = path
 		}
-		initial, initialWarnings, err := initialSnapshotWith(repo, finder, state, parent, initialPath)
+		initial, initialWarnings, err := initialSnapshotWith(repo, finder, state, base, initialPath)
 		warnings = append(warnings, initialWarnings...)
 		if err != nil {
 			if !errors.Is(err, errUnsupportedBase) {
@@ -632,8 +713,10 @@ func Annotate(repo *gitcmd.Repo) (AnnotateResult, error) {
 			}
 			warnings = append(warnings, fmt.Sprintf("base content for %s is unsupported: %v", path, err))
 			initial = engine.Snapshot{}
+		} else if initial, err = windows.markEarlier(repo, state, base, initialPath, initial); err != nil {
+			return AnnotateResult{}, err
 		}
-		transitions, err := transitionsFor(repo, active, sourcePath, path, identity)
+		transitions, err := originTransitions(repo, origin, evidence, sourcePath, path, identity)
 		if err != nil {
 			return AnnotateResult{}, fmt.Errorf("replay %s: %w", path, err)
 		}
@@ -644,6 +727,8 @@ func Annotate(repo *gitcmd.Repo) (AnnotateResult, error) {
 		addTransitionSessionMetrics(sessions, transitionStats)
 
 		committed := replayed
+		// layers holds the attribution of the merged parents.
+		var layers []engine.Snapshot
 		if changed {
 			if change.Status == 'D' {
 				committed = engine.Snapshot{}
@@ -663,7 +748,6 @@ func Annotate(repo *gitcmd.Repo) (AnnotateResult, error) {
 					}
 					return AnnotateResult{}, err
 				}
-				var layers []engine.Snapshot
 				if len(parents) > 1 {
 					var layerWarnings []string
 					layers, layerWarnings, err = mergedParentLayers(repo, finder, parents[1:], path)
@@ -672,17 +756,25 @@ func Annotate(repo *gitcmd.Repo) (AnnotateResult, error) {
 						return AnnotateResult{}, fmt.Errorf("read merged attribution %s: %w", path, err)
 					}
 				}
-				committed, err = engine.ProjectLayered(append(layers, replayed), content, contentFallback)
+				committed, err = engine.ProjectLayered(slices.Concat(layers, []engine.Snapshot{replayed}), content, contentFallback)
 				if err != nil {
 					warnings = append(warnings, fmt.Sprintf("skipped unsupported path %s: %v", path, err))
 				} else {
-					ranges, err := committed.Ranges()
+					settled, spans := splitUnexplained(committed)
+					ranges, err := settled.Ranges()
 					if err != nil {
 						return AnnotateResult{}, err
 					}
 					note.Files[path] = model.NoteFile{Blob: blob, Ranges: ranges}
+					addUnexplained(waiting.Files, path, blob, spans)
 					addCommittedSessionMetrics(sessions, committed)
 				}
+			}
+		}
+
+		if contentFallback.Unexplained && (changed || moved) {
+			if err := countUnexplained(repo, &waiting, path, replayed, contentFallback); err != nil {
+				warnings = append(warnings, fmt.Sprintf("cannot count changed lines of %s: %v", path, err))
 			}
 		}
 
@@ -702,7 +794,7 @@ func Annotate(repo *gitcmd.Repo) (AnnotateResult, error) {
 		if !exists {
 			continue
 		}
-		worktree, err := engine.Project(pendingSource, worktreeContent, contentFallback)
+		worktree, err := engine.ProjectLayered(slices.Concat(layers, []engine.Snapshot{pendingSource}), worktreeContent, contentFallback)
 		if err != nil {
 			warnings = append(warnings, fmt.Sprintf("cannot attribute pending path %s: %v", path, err))
 			continue
@@ -710,9 +802,11 @@ func Annotate(repo *gitcmd.Repo) (AnnotateResult, error) {
 		if changed && snapshotsEqual(worktree, committed) {
 			continue
 		}
-		if !changed && snapshotsEqual(worktree, initial) && len(transitions) == 0 {
+		settled, spans := splitUnexplained(worktree)
+		if !changed && !moved && snapshotsEqual(worktree, initial) && len(transitions) == 0 {
 			if pending, ok := state.Pending.Files[sourcePath]; ok {
 				nextPending[normalized] = pending
+				addUnexplained(waiting.Pending, normalized, pending.Blob, spans)
 			}
 			continue
 		}
@@ -720,13 +814,33 @@ func Annotate(repo *gitcmd.Repo) (AnnotateResult, error) {
 		if err != nil {
 			return AnnotateResult{}, err
 		}
-		ranges, err := worktree.Ranges()
+		if !changed && moved {
+			// An amend took the path's change out of the commit. What the
+			// worktree still holds of it waits for the next commit.
+			if blob, exists, err := repo.BlobID(head, path); err != nil {
+				return AnnotateResult{}, err
+			} else if exists && blob == oid {
+				continue
+			}
+		}
+		ranges, err := settled.Ranges()
 		if err != nil {
 			return AnnotateResult{}, err
 		}
 		nextPending[normalized] = model.PendingFile{Blob: oid, Ranges: ranges}
+		addUnexplained(waiting.Pending, normalized, oid, spans)
 	}
 
+	if origin.amends(parent) {
+		if err := addReplacedSessions(repo, base, sessions); err != nil {
+			return AnnotateResult{}, err
+		}
+		if windows.earlier.Commit == base && !windows.opened {
+			// The replaced note has no session yet for the same command.
+			waiting.Added += windows.earlier.Added
+			waiting.Deleted += windows.earlier.Deleted
+		}
+	}
 	note.Sessions = materializeSessionMetrics(sessions)
 	data, err := notes.Encode(note)
 	if err != nil {
@@ -736,6 +850,7 @@ func Annotate(repo *gitcmd.Repo) (AnnotateResult, error) {
 	nextState.LastAnnotatedCommit = head
 	nextState.Lanes = advanceLanes(state.Lanes, selection)
 	nextState.Pending = model.PendingState{BaseCommit: head, Files: nextPending}
+	nextState.WindowCommits = waitingCommits(state.WindowCommits, windows, waiting)
 	if err := dataStore.CheckStateWrite(nextState); err != nil {
 		return AnnotateResult{}, err
 	}
@@ -921,7 +1036,15 @@ type laneSelection struct {
 	CarrySeq  uint64
 }
 
-func selectRecords(records []model.Checkpoint, state model.State, branchRef, parent, head string) (laneSelection, error) {
+// selectRecords takes the evidence of a commit from the checkpoints recorded
+// on any of bases, the commits its content continues.
+func selectRecords(
+	records []model.Checkpoint,
+	state model.State,
+	branchRef string,
+	bases []string,
+	head string,
+) (laneSelection, error) {
 	selection := laneSelection{
 		Parked:   map[laneContext]int{},
 		Consumed: map[laneContext]uint64{},
@@ -932,7 +1055,7 @@ func selectRecords(records []model.Checkpoint, state model.State, branchRef, par
 			continue
 		}
 		switch {
-		case recordMatchesContext(record, branchRef, parent):
+		case record.BranchRef == branchRef && slices.Contains(bases, record.BaseCommit):
 			if carryStarted {
 				return laneSelection{}, fmt.Errorf("checkpoint %d for parent appears after a HEAD checkpoint", record.Seq)
 			}
@@ -1009,7 +1132,15 @@ func cachedReachable(repo *gitcmd.Repo) func(string) (bool, error) {
 	}
 }
 
-func collectPaths(records []model.Checkpoint, state model.State, changes map[string]gitcmd.Change) []string {
+func changesByPath(changes []gitcmd.Change) map[string]gitcmd.Change {
+	byPath := make(map[string]gitcmd.Change, len(changes))
+	for _, change := range changes {
+		byPath[change.Path] = change
+	}
+	return byPath
+}
+
+func collectPaths(records []model.Checkpoint, state model.State, changes ...map[string]gitcmd.Change) []string {
 	paths := map[string]bool{}
 	for path := range state.Pending.Files {
 		paths[path] = true
@@ -1019,8 +1150,10 @@ func collectPaths(records []model.Checkpoint, state model.State, changes map[str
 			paths[file.Path] = true
 		}
 	}
-	for path := range changes {
-		paths[path] = true
+	for _, changed := range changes {
+		for path := range changed {
+			paths[path] = true
+		}
 	}
 	result := make([]string, 0, len(paths))
 	for path := range paths {
