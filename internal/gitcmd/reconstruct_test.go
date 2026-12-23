@@ -118,6 +118,25 @@ func TestParsePathHistoryRejectsMalformedOutput(t *testing.T) {
 	}
 }
 
+// Git 2.43 takes object IDs in merge-file but rejects --diff-algorithm.
+func TestMergeFileArgsNamesTheAlgorithmOnlyWhereGitAcceptsIt(t *testing.T) {
+	t.Parallel()
+	plain := []string{"merge-file", "--object-id", "-p", "current", "base", "other"}
+	histogram := []string{"merge-file", "--object-id", "-p", "--diff-algorithm=histogram", "current", "base", "other"}
+	for _, test := range []struct {
+		major, minor int
+		want         []string
+	}{
+		{2, 43, plain},
+		{2, 44, histogram},
+		{3, 0, histogram},
+	} {
+		if got := mergeFileArgs(test.major, test.minor, "current", "base", "other"); !reflect.DeepEqual(got, test.want) {
+			t.Errorf("mergeFileArgs(%d.%d) = %q, want %q", test.major, test.minor, got, test.want)
+		}
+	}
+}
+
 func TestMergeBlobsAppliesOneSideOrReportsAConflict(t *testing.T) {
 	t.Parallel()
 	root := initRepository(t)

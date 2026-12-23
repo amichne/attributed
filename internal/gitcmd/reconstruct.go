@@ -17,6 +17,10 @@ const (
 // IDs.
 const mergeFileMinor = 43
 
+// mergeFileAlgorithmMinor is the first Git 2.x release whose merge-file takes
+// --diff-algorithm. Git 2.43 always uses its default algorithm.
+const mergeFileAlgorithmMinor = 44
+
 // PathVersion is a commit that changed a file against its first parent and
 // the file's path in that commit.
 type PathVersion struct {
@@ -129,7 +133,22 @@ func parsePathHistory(out string) ([]PathVersion, error) {
 // CanMergeBlobs reports whether this Git's merge-file takes object IDs.
 func (repo *Repo) CanMergeBlobs() bool {
 	major, minor, err := repo.Version()
-	return err == nil && (major > 2 || major == 2 && minor >= mergeFileMinor)
+	return err == nil && atLeastGit2(major, minor, mergeFileMinor)
+}
+
+func atLeastGit2(major, minor, wantMinor int) bool {
+	return major > 2 || major == 2 && minor >= wantMinor
+}
+
+// mergeFileArgs is the merge-file command this Git version accepts. The
+// algorithm only decides how often a merge is clean: a caller accepts the
+// content by its hash, so a different choice never attributes a wrong line.
+func mergeFileArgs(major, minor int, current, base, other string) []string {
+	args := []string{"merge-file", "--object-id", "-p"}
+	if atLeastGit2(major, minor, mergeFileAlgorithmMinor) {
+		args = append(args, "--diff-algorithm=histogram")
+	}
+	return append(args, current, base, other)
 }
 
 // MergeBlobs runs a three-way merge of blob objects the way Git merges file
@@ -142,8 +161,11 @@ func (repo *Repo) MergeBlobs(current, base, other string) (content []byte, clean
 			return nil, false, errors.New("invalid blob object ID")
 		}
 	}
-	out, err := repo.run(mergeBlobsOp, nil,
-		"merge-file", "--object-id", "-p", "--diff-algorithm=histogram", current, base, other)
+	major, minor, err := repo.Version()
+	if err != nil {
+		return nil, false, err
+	}
+	out, err := repo.run(mergeBlobsOp, nil, mergeFileArgs(major, minor, current, base, other)...)
 	if err == nil {
 		return out, true, nil
 	}
