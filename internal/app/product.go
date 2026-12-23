@@ -55,17 +55,23 @@ func captureCheckpoint(env *Env, command *command, parsed checkpointArgs) (int, 
 		return ExitSuccess, nil
 	}
 	repo, err := discoverForSession(env, event.SessionDir)
-	if err != nil {
-		if gitcmd.IsNotRepository(err) {
-			return ExitSuccess, nil
-		}
+	outside := err != nil && gitcmd.IsNotRepository(err)
+	if err != nil && !outside {
 		return operationalError(env, command.name, err)
 	}
 	if parseErr != nil {
+		if outside {
+			return ExitSuccess, nil
+		}
 		return operationalError(env, command.name, parseErr)
 	}
 	event = resolveEventModel(event)
-	result, err := provenance.CaptureEvent(repo, event, env.now())
+	var result provenance.CaptureResult
+	if outside {
+		result, err = provenance.CaptureEventOutsideRepository(event, env.now())
+	} else {
+		result, err = provenance.CaptureEvent(repo, event, env.now())
+	}
 	if err != nil {
 		return operationalError(env, command.name, err)
 	}

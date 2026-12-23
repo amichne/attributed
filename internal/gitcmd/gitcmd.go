@@ -85,6 +85,16 @@ func IsNotRepository(err error) bool {
 		strings.Contains(strings.ToLower(commandErr.Stderr), "not a git repository")
 }
 
+// isOutsideWorktree reports Git's refusal to name a worktree from a folder in
+// a Git directory or a bare repository.
+func isOutsideWorktree(err error) bool {
+	var commandErr *CommandError
+	return errors.As(err, &commandErr) &&
+		commandErr.Operation == discoverOp &&
+		commandErr.ExitCode == 128 &&
+		strings.Contains(strings.ToLower(commandErr.Stderr), "must be run in a work tree")
+}
+
 func (err *CommandError) Error() string {
 	if err.Stderr == "" {
 		return fmt.Sprintf("git %s failed with exit code %d", err.Operation, err.ExitCode)

@@ -70,10 +70,13 @@ func TestRouteWorktreePaths(t *testing.T) {
 	if err != nil || len(warnings) != 0 {
 		t.Fatalf("RouteWorktreePaths() warnings = %q, error = %v", warnings, err)
 	}
-	if len(routes) != 3 || routes[0].Repo != fixture.repo {
-		t.Fatalf("RouteWorktreePaths() = %+v, want the current worktree and two others", routes)
+	if len(routes) != 4 || routes[0].Repo != fixture.repo {
+		t.Fatalf("RouteWorktreePaths() = %+v, want the current worktree, two others, and another repository", routes)
 	}
-	wantLocal := []string{"a.txt", filepath.Join(fixture.root, "a.txt"), filepath.Join(other, "a.txt"), "../escape", ""}
+	if routes[3].Repo.Root != other || !reflect.DeepEqual(routes[3].Paths, []string{filepath.Join(other, "a.txt")}) {
+		t.Fatalf("last route = %+v, want a.txt of the other repository", routes[3])
+	}
+	wantLocal := []string{"a.txt", filepath.Join(fixture.root, "a.txt"), "../escape", ""}
 	if !reflect.DeepEqual(routes[0].Paths, wantLocal) {
 		t.Fatalf("current worktree paths = %q, want %q", routes[0].Paths, wantLocal)
 	}
@@ -81,7 +84,7 @@ func TestRouteWorktreePaths(t *testing.T) {
 		t.Fatalf("other worktrees are not in root order: %q, %q", routes[1].Repo.Root, routes[2].Repo.Root)
 	}
 	got := map[string][]string{}
-	for _, route := range routes[1:] {
+	for _, route := range routes[1:3] {
 		if route.Repo.CommonDir != fixture.repo.CommonDir || route.Repo.GitDir == fixture.repo.GitDir {
 			t.Fatalf("route repository = %+v, want another worktree of %s", route.Repo, fixture.repo.CommonDir)
 		}

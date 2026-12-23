@@ -38,12 +38,13 @@ type CaptureResult struct {
 	Warnings []string
 }
 
-// CaptureEvent records one normalized agent event. Edit paths are recorded
-// in the worktree of the repository that owns them, so a hook that runs in
-// one worktree still records an agent edit in another. Shell events stay
-// with repo because their paths come from its own dirty state.
+// CaptureEvent records one normalized agent event of a session that works in
+// repo. Edit paths are recorded in the worktree that owns them, so a hook
+// that runs in one worktree still records an agent edit in another, or in
+// another repository. Shell events stay with repo because their paths come
+// from its own dirty state.
 func CaptureEvent(repo *gitcmd.Repo, event preset.Event, now time.Time) (CaptureResult, error) {
-	if (event.Kind != "" && event.Kind != model.CheckpointKindEdit) || len(event.Paths) == 0 {
+	if !namesEditedFiles(event) {
 		return Capture(repo, event, now)
 	}
 	routes, warnings, err := repo.RouteWorktreePaths(event.Paths)
@@ -52,22 +53,57 @@ func CaptureEvent(repo *gitcmd.Repo, event preset.Event, now time.Time) (Capture
 	}
 	result := CaptureResult{Warnings: warnings}
 	for _, route := range routes {
-		routed := event
-		routed.Paths = route.Paths
-		captured, err := Capture(route.Repo, routed, now)
 		prefix := ""
 		if route.Repo != repo {
 			prefix = fmt.Sprintf("worktree %q: ", route.Repo.Root)
 		}
-		if err != nil {
-			return CaptureResult{}, fmt.Errorf("%s%w", prefix, err)
-		}
-		result.Recorded += captured.Recorded
-		for _, warning := range captured.Warnings {
-			result.Warnings = append(result.Warnings, prefix+warning)
+		if err := result.captureRoute(route, prefix, event, now); err != nil {
+			return CaptureResult{}, err
 		}
 	}
 	return result, nil
+}
+
+// CaptureEventOutsideRepository records one normalized agent event of a
+// session whose folder no repository holds. Each edited file is recorded in
+// the repository that holds it. A shell event names no files, and without a
+// repository there is no dirty state to read, so it records nothing.
+func CaptureEventOutsideRepository(event preset.Event, now time.Time) (CaptureResult, error) {
+	if !namesEditedFiles(event) {
+		return CaptureResult{}, nil
+	}
+	owned := gitcmd.RouteOwnedPaths(event.Paths)
+	result := CaptureResult{Warnings: owned.Warnings}
+	for _, route := range owned.Routes {
+		prefix := fmt.Sprintf("worktree %q: ", route.Repo.Root)
+		if err := result.captureRoute(route, prefix, event, now); err != nil {
+			return CaptureResult{}, err
+		}
+	}
+	return result, nil
+}
+
+// namesEditedFiles reports whether the event is an edit with its paths,
+// which decide where it is recorded.
+func namesEditedFiles(event preset.Event) bool {
+	return (event.Kind == "" || event.Kind == model.CheckpointKindEdit) && len(event.Paths) > 0
+}
+
+// captureRoute records the event's files that one worktree owns and adds
+// the outcome to result. prefix names the worktree in messages.
+func (result *CaptureResult) captureRoute(
+	route gitcmd.WorktreePaths, prefix string, event preset.Event, now time.Time,
+) error {
+	event.Paths = route.Paths
+	captured, err := Capture(route.Repo, event, now)
+	if err != nil {
+		return fmt.Errorf("%s%w", prefix, err)
+	}
+	result.Recorded += captured.Recorded
+	for _, warning := range captured.Warnings {
+		result.Warnings = append(result.Warnings, prefix+warning)
+	}
+	return nil
 }
 
 // Capture records one normalized agent event in repo.
