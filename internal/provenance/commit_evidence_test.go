@@ -158,6 +158,21 @@ func (flow *evidenceRepo) wantLinesAt(commit, path string, want ...model.Author)
 	}
 }
 
+// wantCounts compares the counts of the only session in the note of HEAD.
+func (flow *evidenceRepo) wantCounts(added, deleted, accepted int) {
+	flow.t.Helper()
+	sessions := flow.note(flow.head()).Sessions
+	if len(sessions) != 1 {
+		flow.t.Fatalf("sessions = %+v, want one", sessions)
+	}
+	for _, session := range sessions {
+		if session.Added != added || session.Deleted != deleted || session.Accepted != accepted {
+			flow.t.Fatalf("added %d, deleted %d, accepted %d; want %d, %d, %d",
+				session.Added, session.Deleted, session.Accepted, added, deleted, accepted)
+		}
+	}
+}
+
 func (flow *evidenceRepo) wantNoWindowCommits() {
 	flow.t.Helper()
 	state, err := store.New(flow.repo.GitDir).ReadState()
@@ -245,6 +260,42 @@ func TestAmendAppliesEditsRecordedSinceTheAmendedCommit(t *testing.T) {
 
 func TestShellWindowOwnsTheCommitsItMakes(t *testing.T) {
 	t.Parallel()
+	t.Run("an amend in the same command keeps the counts", func(t *testing.T) {
+		t.Parallel()
+		flow := newEvidenceRepo(t)
+		flow.openShell("b1")
+		flow.write(evidenceFile, "one\n")
+		flow.commit("work")
+		flow.commit("reworded", "--amend")
+		flow.closeShell("b1")
+		flow.wantLines(evidenceFile, agent)
+		flow.wantCounts(1, 1, 1)
+	})
+	t.Run("deleted lines count without a line to claim", func(t *testing.T) {
+		t.Parallel()
+		flow := newEvidenceRepo(t)
+		flow.write("emptied.txt", "one\n")
+		flow.write("removed.txt", "one\ntwo\n")
+		flow.commit("more files")
+		flow.openShell("b1")
+		flow.write(evidenceFile, "base\nagent\n")
+		flow.write("emptied.txt", "")
+		git(t, flow.root, "rm", "-q", "removed.txt")
+		flow.commit("work")
+		flow.closeShell("b1")
+		flow.wantCounts(1, 3, 1)
+	})
+	t.Run("lines left out of a commit are not deleted", func(t *testing.T) {
+		t.Parallel()
+		flow := newEvidenceRepo(t)
+		flow.agentEdits(evidenceFile, "base\none\n")
+		git(t, flow.root, "add", evidenceFile)
+		flow.agentEdits(evidenceFile, "base\none\ntwo\n")
+		flow.openShell("b1")
+		flow.commitStaged("part")
+		flow.closeShell("b1")
+		flow.wantCounts(2, 0, 1)
+	})
 	t.Run("commits on several branches", func(t *testing.T) {
 		t.Parallel()
 		flow := newEvidenceRepo(t)
@@ -495,6 +546,22 @@ func TestCommitsAfterAMergeKeepTheMergedAttribution(t *testing.T) {
 		flow := merged(t)
 		flow.commit("reworded", "--amend")
 		flow.wantLines(evidenceFile, human, agent)
+	})
+	t.Run("shell command amends the merge", func(t *testing.T) {
+		t.Parallel()
+		flow := merged(t)
+		flow.openShell("b1")
+		flow.write(evidenceFile, "base\none\ntwo\n")
+		flow.commit("merge", "--amend")
+		flow.closeShell("b1")
+		flow.wantLines(evidenceFile, human, agent, agent)
+	})
+	t.Run("person amends the merge", func(t *testing.T) {
+		t.Parallel()
+		flow := merged(t)
+		flow.write(evidenceFile, "base\none\ntwo\n")
+		flow.commit("merge", "--amend")
+		flow.wantLines(evidenceFile, human, agent, human)
 	})
 	t.Run("agent edit joins the merge", func(t *testing.T) {
 		t.Parallel()

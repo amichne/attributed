@@ -166,16 +166,17 @@ type WindowCommit struct {
 	Files map[string]UnexplainedFile `json:"files,omitempty"`
 	// Pending holds the unexplained lines of State.Pending.
 	Pending map[string]UnexplainedFile `json:"pending,omitempty"`
+	// Added and Deleted count the lines that the commit, and any commit it
+	// amends, added and removed without evidence. They go to the metrics of
+	// the session that claims the commit. A deletion leaves no line in Files.
+	Added   int `json:"added,omitempty"`
+	Deleted int `json:"deleted,omitempty"`
 }
 
 // UnexplainedFile locates the lines of one blob that no evidence explains.
 type UnexplainedFile struct {
 	Blob  string     `json:"blob"`
 	Spans []LineSpan `json:"spans"`
-	// Added and Deleted count the lines the commit itself added and removed
-	// without evidence, for the metrics of the session that claims them.
-	Added   int `json:"added,omitempty"`
-	Deleted int `json:"deleted,omitempty"`
 }
 
 // LineSpan is an inclusive, one-based line interval.

@@ -663,13 +663,15 @@ func Annotate(repo *gitcmd.Repo) (AnnotateResult, error) {
 	// stays untracked, including for the pending worktree projection: the
 	// merge result must not become human attribution on the next commit.
 	// Lines a merge takes from its other parents keep their attribution
-	// there.
+	// there. An amend of a noted merge starts from the merge's own note, so
+	// what it adds is new.
+	merges := len(parents) > 1 && !origin.amends(parent)
 	contentFallback := model.Attribution{Author: model.AuthorHuman, Identity: identity}
-	if len(parents) > 1 {
+	if merges {
 		contentFallback = model.Attribution{Author: model.AuthorUntracked}
 		warnings = append(warnings, "merge commit takes attribution from its parents; unmatched content is untracked")
 	}
-	contentFallback.Unexplained = !windows.none() && commandCanAuthor(action, parents)
+	contentFallback.Unexplained = !windows.none() && commandCanAuthor(action, merges)
 	waiting := model.WindowCommit{
 		Commit:  head,
 		Files:   map[string]model.UnexplainedFile{},
@@ -764,15 +766,15 @@ func Annotate(repo *gitcmd.Repo) (AnnotateResult, error) {
 						return AnnotateResult{}, err
 					}
 					note.Files[path] = model.NoteFile{Blob: blob, Ranges: ranges}
-					if len(spans) > 0 {
-						unexplained, err := unexplainedCommit(replayed, content, contentFallback, blob, spans)
-						if err != nil {
-							return AnnotateResult{}, fmt.Errorf("replay %s: %w", path, err)
-						}
-						waiting.Files[path] = unexplained
-					}
+					addUnexplained(waiting.Files, path, blob, spans)
 					addCommittedSessionMetrics(sessions, committed)
 				}
+			}
+		}
+
+		if contentFallback.Unexplained && (changed || moved) {
+			if err := countUnexplained(repo, &waiting, path, replayed, contentFallback); err != nil {
+				warnings = append(warnings, fmt.Sprintf("cannot count changed lines of %s: %v", path, err))
 			}
 		}
 
@@ -832,6 +834,11 @@ func Annotate(repo *gitcmd.Repo) (AnnotateResult, error) {
 	if origin.amends(parent) {
 		if err := addReplacedSessions(repo, base, sessions); err != nil {
 			return AnnotateResult{}, err
+		}
+		if windows.earlier.Commit == base && !windows.opened {
+			// The replaced note has no session yet for the same command.
+			waiting.Added += windows.earlier.Added
+			waiting.Deleted += windows.earlier.Deleted
 		}
 	}
 	note.Sessions = materializeSessionMetrics(sessions)

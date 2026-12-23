@@ -918,13 +918,13 @@ func validateWindowCommit(commit model.WindowCommit) error {
 	if len(commit.Windows) == 0 || slices.Contains(commit.Windows, 0) {
 		return errors.New("window sequence is missing or 0")
 	}
+	if commit.Added < 0 || commit.Deleted < 0 {
+		return errors.New("line count is negative")
+	}
 	for _, files := range []map[string]model.UnexplainedFile{commit.Files, commit.Pending} {
 		for path, file := range files {
 			if path == "" || !model.ValidObjectID(file.Blob) {
 				return fmt.Errorf("file %q has an invalid path or blob", path)
-			}
-			if file.Added < 0 || file.Deleted < 0 {
-				return fmt.Errorf("file %q has a negative line count", path)
 			}
 			previous := 0
 			for _, span := range file.Spans {

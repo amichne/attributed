@@ -81,11 +81,11 @@ func openWindowsFor(
 
 // commandCanAuthor reports whether an open window may claim the unexplained
 // lines of a commit. A merge, cherry-pick, or revert brings lines that
-// already existed elsewhere.
-func commandCanAuthor(action string, parents []string) bool {
+// already existed elsewhere; an amend of a noted merge does not.
+func commandCanAuthor(action string, merges bool) bool {
 	switch action {
 	case "commit", "commit (initial)", amendAction:
-		return len(parents) < 2
+		return !merges
 	default:
 		return false
 	}
@@ -148,20 +148,57 @@ func (windows openWindows) markEarlier(
 	return markUnexplained(snapshot, file), nil
 }
 
-// unexplainedCommit records the unexplained spans of one committed file and
-// counts what the commit itself changed beyond the replayed evidence.
-func unexplainedCommit(
+// countUnexplained adds what a command itself changed in path, beyond the
+// replayed evidence, to the counts of its commit. A deletion is a line that
+// the worktree lost: one that only the commit lacks was not staged.
+func countUnexplained(
+	repo *gitcmd.Repo,
+	commit *model.WindowCommit,
+	path string,
 	replayed engine.Snapshot,
-	content []byte,
-	fallback model.Attribution,
-	blob string,
-	spans []model.LineSpan,
-) (model.UnexplainedFile, error) {
-	_, stats, err := engine.ReplayWithStats(replayed, []engine.Transition{{Content: content, Attribution: fallback}})
+	author model.Attribution,
+) error {
+	blob, committed, err := repo.BlobID(commit.Commit, path)
 	if err != nil {
-		return model.UnexplainedFile{}, err
+		return err
 	}
-	return model.UnexplainedFile{Blob: blob, Spans: spans, Added: stats[0].Added, Deleted: stats[0].Deleted}, nil
+	var content []byte
+	if committed {
+		if content, err = repo.ReadBlob(blob); err != nil {
+			return err
+		}
+	}
+	worktree, exists, _, err := repo.WorktreeFile(path)
+	if err != nil {
+		return err
+	}
+	if !exists {
+		worktree = content
+	}
+	added, err := changedLines(replayed, content, author)
+	if err != nil {
+		return err
+	}
+	deleted, err := changedLines(replayed, worktree, author)
+	if err != nil {
+		return err
+	}
+	commit.Added += added.Added
+	commit.Deleted += deleted.Deleted
+	return nil
+}
+
+// changedLines counts the lines between a snapshot and content. Content that
+// attribution does not support has none.
+func changedLines(from engine.Snapshot, content []byte, author model.Attribution) (engine.TransitionStats, error) {
+	if _, err := engine.SplitLines(content); err != nil {
+		return engine.TransitionStats{}, nil
+	}
+	_, stats, err := engine.ReplayWithStats(from, []engine.Transition{{Content: content, Attribution: author}})
+	if err != nil {
+		return engine.TransitionStats{}, err
+	}
+	return stats[0], nil
 }
 
 func addUnexplained(files map[string]model.UnexplainedFile, path, blob string, spans []model.LineSpan) {
@@ -314,7 +351,7 @@ func claimWindow(
 // may already hold stays as it is: another clone never accepts a change to a
 // note it has, so the next push would stop.
 func claimCommit(repo *gitcmd.Repo, commit model.WindowCommit, author model.Attribution) ([]string, error) {
-	if len(commit.Files) == 0 {
+	if len(commit.Files) == 0 && commit.Added == 0 && commit.Deleted == 0 {
 		return nil, nil
 	}
 	pushed, err := onRemoteBranch(repo, commit.Commit)
@@ -334,7 +371,7 @@ func claimCommit(repo *gitcmd.Repo, commit model.WindowCommit, author model.Attr
 	if err != nil {
 		return nil, err
 	}
-	claimed := model.NoteSession{}
+	claimed := model.NoteSession{Added: commit.Added, Deleted: commit.Deleted}
 	for path, unexplained := range commit.Files {
 		file, noted := note.Files[path]
 		if !noted || file.Blob != unexplained.Blob {
@@ -346,10 +383,8 @@ func claimCommit(repo *gitcmd.Repo, commit model.WindowCommit, author model.Attr
 		}
 		note.Files[path] = model.NoteFile{Blob: file.Blob, Ranges: ranges}
 		claimed.Accepted += lines
-		claimed.Added += unexplained.Added
-		claimed.Deleted += unexplained.Deleted
 	}
-	if claimed.Accepted == 0 {
+	if claimed.Accepted == 0 && claimed.Added == 0 && claimed.Deleted == 0 {
 		return nil, nil
 	}
 	if author.Session != "" {

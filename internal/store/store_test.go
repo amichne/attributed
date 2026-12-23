@@ -872,8 +872,10 @@ func TestStateKeepsWindowCommits(t *testing.T) {
 			Commit:  "abcd1234",
 			Windows: []uint64{3},
 			Files: map[string]model.UnexplainedFile{
-				"file.txt": {Blob: "abcd5678", Spans: []model.LineSpan{{Start: 1, End: 2}, {Start: 4, End: 4}}, Added: 3},
+				"file.txt": {Blob: "abcd5678", Spans: []model.LineSpan{{Start: 1, End: 2}, {Start: 4, End: 4}}},
 			},
+			Added:   3,
+			Deleted: 1,
 		}
 	}
 	dataStore := New(t.TempDir())
@@ -897,7 +899,7 @@ func TestStateKeepsWindowCommits(t *testing.T) {
 		"window 0":       func(commit *model.WindowCommit) { commit.Windows = []uint64{0} },
 		"empty path":     func(commit *model.WindowCommit) { commit.Files[""] = commit.Files["file.txt"] },
 		"blob":           withFile(model.UnexplainedFile{Blob: "bad"}),
-		"negative count": withFile(model.UnexplainedFile{Blob: "abcd5678", Added: -1}),
+		"negative count": func(commit *model.WindowCommit) { commit.Deleted = -1 },
 		"span order": withFile(model.UnexplainedFile{
 			Blob: "abcd5678", Spans: []model.LineSpan{{Start: 2, End: 3}, {Start: 3, End: 4}},
 		}),
