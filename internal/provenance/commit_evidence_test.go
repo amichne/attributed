@@ -245,6 +245,50 @@ func TestAmendAppliesEditsRecordedSinceTheAmendedCommit(t *testing.T) {
 
 func TestShellWindowOwnsTheCommitsItMakes(t *testing.T) {
 	t.Parallel()
+	t.Run("commits on several branches", func(t *testing.T) {
+		t.Parallel()
+		flow := newEvidenceRepo(t)
+		flow.openShell("b1")
+		flow.switchTo("-b", "topic")
+		flow.write(evidenceFile, "base\none\n")
+		flow.commit("on topic")
+		topic := flow.head()
+		flow.switchTo("main")
+		flow.write("new.txt", "two\n")
+		flow.commit("on main")
+		main := flow.head()
+		flow.switchTo("topic")
+		flow.write(evidenceFile, "base\none\nthree\n")
+		flow.commit("on topic again")
+		flow.closeShell("b1")
+		flow.wantLinesAt(topic, evidenceFile, human, agent)
+		flow.wantLinesAt(main, "new.txt", agent)
+		flow.wantLines(evidenceFile, human, agent, agent)
+		flow.wantNoWindowCommits()
+	})
+	t.Run("a line is counted in one commit only", func(t *testing.T) {
+		t.Parallel()
+		flow := newEvidenceRepo(t)
+		flow.openShell("b1")
+		flow.write(evidenceFile, "base\none\n")
+		git(t, flow.root, "add", evidenceFile)
+		flow.write(evidenceFile, "base\none\ntwo\n")
+		flow.commitStaged("first")
+		flow.closeShell("b1")
+		first := flow.head()
+		flow.commit("rest")
+		flow.wantLines(evidenceFile, human, agent, agent)
+		for _, commit := range []string{first, flow.head()} {
+			for _, session := range flow.note(commit).Sessions {
+				if session.Added != 1 {
+					t.Fatalf("%.8s counts %d added lines, want 1", commit, session.Added)
+				}
+			}
+			if len(flow.note(commit).Sessions) != 1 {
+				t.Fatalf("%.8s sessions = %+v, want one", commit, flow.note(commit).Sessions)
+			}
+		}
+	})
 	t.Run("write and commit", func(t *testing.T) {
 		t.Parallel()
 		flow := newEvidenceRepo(t)

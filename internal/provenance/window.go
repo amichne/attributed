@@ -55,9 +55,11 @@ func openWindowsFor(
 ) openWindows {
 	var windows openWindows
 	waiting := state.WindowCommits
-	if len(waiting) > 0 && len(waiting) < maxWindowCommits {
-		if last := waiting[len(waiting)-1]; slices.Contains(bases, last.Commit) {
-			windows.earlier = last
+	if len(waiting) < maxWindowCommits {
+		for _, commit := range waiting {
+			if slices.Contains(bases, commit.Commit) {
+				windows.earlier = commit
+			}
 		}
 	}
 	for _, record := range unpairedShellPre(records) {
@@ -89,25 +91,32 @@ func commandCanAuthor(action string, parents []string) bool {
 	}
 }
 
-// waitingCommits adds commit to the commits that wait for a shell_post.
-// The list holds one chain: commits that this one does not continue stop
-// waiting, and so do all of them once no window is open.
+// waitingCommits adds commit to the commits that wait for a shell_post. One
+// command can commit on several branches, so a commit that this one does not
+// continue still waits while they share an open window. All of them stop
+// waiting once no window is open.
 func waitingCommits(waiting []model.WindowCommit, windows openWindows, commit model.WindowCommit) []model.WindowCommit {
 	if windows.none() {
 		return nil
 	}
 	commit.Windows = windows.sequences
-	if windows.earlier.Commit == "" {
-		return []model.WindowCommit{commit}
-	}
-	if !windows.opened {
+	if windows.earlier.Commit != "" && !windows.opened {
 		for path, file := range windows.earlier.Files {
 			if _, changed := commit.Files[path]; !changed {
 				commit.Files[path] = model.UnexplainedFile{Blob: file.Blob, Spans: file.Spans}
 			}
 		}
 	}
-	return append(slices.Clone(waiting), commit)
+	var kept []model.WindowCommit
+	for _, other := range waiting {
+		if slices.ContainsFunc(other.Windows, func(seq uint64) bool { return slices.Contains(windows.sequences, seq) }) {
+			kept = append(kept, other)
+		}
+	}
+	if len(kept) >= maxWindowCommits {
+		kept = nil
+	}
+	return append(kept, commit)
 }
 
 // markEarlier flags the lines of the starting snapshot of path that the
@@ -396,13 +405,17 @@ func onRemoteBranch(repo *gitcmd.Repo, commit string) (bool, error) {
 
 // explainedPending takes the unexplained lines out of the pending files. The
 // shell_post snapshots the worktree next, so its checkpoint adds them again
-// as the agent's.
+// as the agent's. Lines that head already holds stay, as its claimed note
+// attributes them: the next commit would count them a second time.
 func explainedPending(
 	repo *gitcmd.Repo,
 	head string,
 	files map[string]model.PendingFile,
 	unexplained map[string]model.UnexplainedFile,
 ) (map[string]model.PendingFile, error) {
+	// No note can hold an unexplained line, so this marks what head lacks.
+	uncommitted := model.Attribution{Author: model.AuthorHuman, Unexplained: true}
+	blobCache := newRewriteBlobCache()
 	explained := make(map[string]model.PendingFile, len(files))
 	for path, file := range files {
 		lines, found := unexplained[path]
@@ -418,8 +431,26 @@ func explainedPending(
 		if err != nil {
 			return nil, fmt.Errorf("pending %s: %w", path, err)
 		}
+		layer, noted, err := headLayer(repo, head, path, blobCache)
+		if err != nil {
+			return nil, fmt.Errorf("committed %s: %w", path, err)
+		}
+		var layers []engine.Snapshot
+		if noted {
+			layers = append(layers, layer)
+		}
+		committed, err := engine.ProjectLayered(layers, content, uncommitted)
+		if err != nil {
+			return nil, fmt.Errorf("committed %s: %w", path, err)
+		}
 		drop := make([]bool, len(snapshot.Lines))
-		forEachLine(lines.Spans, len(drop), func(line int) { drop[line] = true })
+		forEachLine(lines.Spans, len(drop), func(line int) {
+			if committed.Attributions[line] == uncommitted {
+				drop[line] = true
+				return
+			}
+			snapshot.Attributions[line] = committed.Attributions[line]
+		})
 		kept := engine.Snapshot{}
 		for line, dropped := range drop {
 			if !dropped {
