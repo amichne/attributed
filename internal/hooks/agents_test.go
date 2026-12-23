@@ -59,16 +59,17 @@ func TestInstallWritesEachAgentsNativeFormat(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
 		agent, path      string
+		onFailure        string
 		nested, copilot  bool
 		pre, post        string
 		matchers         []string
 		wantVersionField bool
 	}{
-		{"codex", ".codex/hooks.json", true, false, "PreToolUse", "PostToolUse",
+		{"codex", ".codex/hooks.json", " || exit 1", true, false, "PreToolUse", "PostToolUse",
 			[]string{"^apply_patch$", "^Bash$", "^mcp__"}, false},
-		{"copilot", ".github/hooks/git-attributed.json", true, true, "preToolUse", "postToolUse",
+		{"copilot", ".github/hooks/git-attributed.json", " || exit 0", true, true, "preToolUse", "postToolUse",
 			[]string{"apply_patch|create|edit|write|str_replace_editor", "bash|powershell"}, true},
-		{"devin", ".devin/hooks.v1.json", false, false, "PreToolUse", "PostToolUse",
+		{"devin", ".devin/hooks.v1.json", " || exit 1", false, false, "PreToolUse", "PostToolUse",
 			[]string{"^(edit|write|apply_patch|notebook_edit)$", "^exec$"}, false},
 	} {
 		t.Run(test.agent, func(t *testing.T) {
@@ -88,7 +89,7 @@ func TestInstallWritesEachAgentsNativeFormat(t *testing.T) {
 			}
 			for event, kind := range map[string]string{test.pre: "human", test.post: "ai"} {
 				commands := agentHooks(t, config, test.nested, test.copilot, event)
-				want := "'git-attributed' checkpoint " + test.agent + " --managed-by git-attributed --type " + kind + " --hook-input stdin"
+				want := "'git-attributed' checkpoint " + test.agent + " --managed-by git-attributed --type " + kind + " --hook-input stdin" + test.onFailure
 				for _, matcher := range test.matchers {
 					if !strings.HasPrefix(commands[matcher], guardProbe) || !strings.HasSuffix(commands[matcher], want) {
 						t.Fatalf("%s %q runs %q, want a guarded %q", event, matcher, commands[matcher], want)

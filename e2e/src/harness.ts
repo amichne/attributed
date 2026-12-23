@@ -29,7 +29,19 @@ export type ScenarioResult = {
 /** Builds the agent's script; file tools that need absolute paths read them from the sandbox. */
 export type ScriptFor = (sandbox: Sandbox) => readonly TurnScript[];
 
-export async function runScenario(scriptFor: ScriptFor, driver: Driver): Promise<ScenarioResult> {
+/** The state of the installed binary while the agent works; Ada's commits always find it working. */
+export type BinaryDuringTurns = "working" | "damaged";
+
+function enterTurns(sandbox: Sandbox, state: BinaryDuringTurns): () => void {
+  switch (state) {
+    case "working":
+      return () => undefined;
+    case "damaged":
+      return sandbox.damageBinary();
+  }
+}
+
+export async function runScenario(scriptFor: ScriptFor, driver: Driver, binaryDuringTurns: BinaryDuringTurns = "working"): Promise<ScenarioResult> {
   const binary = attributedBinaryFromEnv();
   const egress: EgressGuard = await startEgressGuard();
   const sandbox = createSandbox(binary, egress);
@@ -40,11 +52,13 @@ export async function runScenario(scriptFor: ScriptFor, driver: Driver): Promise
     commitAll(sandbox, "baseline");
 
     const turns = await driver.start({ sandbox, model });
+    const leaveTurns = enterTurns(sandbox, binaryDuringTurns);
     await turns.run(promptFor(firstTurn, "Add mul() to calc.py and create ops.py."));
     sandbox.write("calc.py", humanEditBetweenTurns(sandbox.read("calc.py")));
     await turns.run(promptFor(secondTurn, "Tag sub() and write shell.txt."));
     const session = turns.session();
     await driver.stop();
+    leaveTurns();
 
     commitAll(sandbox, "agent work");
 

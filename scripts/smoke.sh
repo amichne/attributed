@@ -4,7 +4,7 @@
 # Drives the real product flow against a throwaway repository: hooks,
 # checkpoints, annotation, blame, rebase and partial-commit regressions,
 # path edge cases, linked worktrees, verification, note sharing, and a
-# missing binary. Needs nothing beyond Git and POSIX tools.
+# missing or damaged binary. Needs nothing beyond Git and POSIX tools.
 #
 # Usage: ATTRIBUTED_BIN=/path/to/git-attributed scripts/smoke.sh
 
@@ -553,10 +553,23 @@ QUIET_OUT="$({
   git -C "$QUIET" push -q origin HEAD:refs/heads/quiet
 } 2>&1)" || fail "Git failed without the binary: $QUIET_OUT"
 [[ -z "$QUIET_OUT" ]] || fail "Git printed hook errors without the binary: $QUIET_OUT"
-AGENT_HOOK="$(grep -o "command -v 'git-attributed'[^\"]*--type ai --hook-input stdin" "$QUIET/.claude/settings.json" | head -n 1)"
+AGENT_HOOK="$(grep -o "command -v 'git-attributed'[^\"]*--type ai --hook-input stdin[^\"]*" "$QUIET/.claude/settings.json" | head -n 1)"
 [[ -n "$AGENT_HOOK" ]] || fail "guarded Claude hook missing"
 AGENT_OUT="$(cd "$QUIET" && printf '{}' | PATH="/usr/bin:/bin" sh -c "$AGENT_HOOK" 2>&1)" || fail "Claude hook failed without the binary: $AGENT_OUT"
 [[ -z "$AGENT_OUT" ]] || fail "Claude hook printed without the binary: $AGENT_OUT"
+
+step "a damaged binary never blocks an agent and its error stays visible"
+# A shell runs a file the kernel cannot execute as a script, which exits 2,
+# and an agent reads status 2 as an order to block the tool call.
+BROKEN="$WORK/broken"
+mkdir -p "$BROKEN"
+printf 'damaged )\n' >"$BROKEN/git-attributed"
+chmod +x "$BROKEN/git-attributed"
+AGENT_STATUS=0
+AGENT_OUT="$(cd "$QUIET" && printf '{}' | PATH="$BROKEN:/usr/bin:/bin" COPILOT_CLI='' sh -c "$AGENT_HOOK" 2>&1)" || AGENT_STATUS=$?
+[[ "$AGENT_STATUS" == 1 && -n "$AGENT_OUT" ]] || fail "Claude hook with a damaged binary exited $AGENT_STATUS: $AGENT_OUT"
+(cd "$QUIET" && printf '{}' | PATH="$BROKEN:/usr/bin:/bin" COPILOT_CLI=1 sh -c "$AGENT_HOOK" 2>/dev/null) ||
+  fail "Copilot would deny a tool call when the binary is damaged"
 
 step "annotation resumes when the binary returns"
 cp "$BIN" "$MOVABLE"

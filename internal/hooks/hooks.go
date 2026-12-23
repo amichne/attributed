@@ -1561,7 +1561,7 @@ func agentSpecs(agent, executable string) map[string][]hookSpec {
 	events := eventsFor(agent)
 	checkpoint := func(kind string) string {
 		return guardedAgentCommand(executable, quoteExecutable(executable)+
-			" checkpoint "+agent+" --managed-by git-attributed --type "+kind+" --hook-input stdin")
+			" checkpoint "+agent+" --managed-by git-attributed --type "+kind+" --hook-input stdin"+string(events.onFailure))
 	}
 	specs := func(matchers []string, command string) []hookSpec {
 		result := make([]hookSpec, 0, len(matchers))
@@ -1710,8 +1710,8 @@ func removeManagedHook(value any, spec hookSpec) (any, bool, bool) {
 }
 
 func managedAgentCommand(candidate string, spec hookSpec) bool {
-	candidate = cutAgentGuard(candidate)
-	signature := spec.command[strings.Index(spec.command, " checkpoint "):]
+	candidate = cutFailureStatus(cutAgentGuard(candidate))
+	signature := cutFailureStatus(spec.command[strings.Index(spec.command, " checkpoint "):])
 	legacySignature := strings.Replace(signature, " --managed-by git-attributed", "", 1)
 	return commandHasGitAttributedExecutable(candidate, signature) ||
 		commandHasGitAttributedExecutable(candidate, legacySignature)

@@ -6,22 +6,21 @@ import { test } from "node:test";
 
 import { Codex } from "@openai/codex-sdk";
 
-import { AppServer, type ThreadId, codexModel, codexScript, configureCodexProvider, trustHooksForUser, trustInstalledHooks } from "../src/codex.ts";
+import { AppServer, codexModel, codexScript, configureCodexProvider, trustHooksForUser, trustInstalledHooks } from "../src/codex.ts";
 import { manifestField } from "../src/packages.ts";
-import { runScenario } from "../src/harness.ts";
-import { expectedBlame } from "../src/scenario.ts";
+import { runScenario, type Driver } from "../src/harness.ts";
+import { expectedBlame, expectedWithoutHooks } from "../src/scenario.ts";
 
-test(`codex app-server ${manifestField("@openai/codex", "version")} attributes each line to its author`, async () => {
+/** Drives one thread through the app-server protocol. */
+function appServerDriver(): Driver {
   let server: AppServer | undefined;
-  let threadId: ThreadId | undefined;
-  const result = await runScenario(codexScript, {
+  return {
     start: async ({ sandbox, model }) => {
       configureCodexProvider(sandbox, model.baseUrl);
       const started = await AppServer.start(sandbox);
       server = started;
       await trustInstalledHooks(started, sandbox.repo);
       const id = await started.startThread(sandbox.repo, codexModel);
-      threadId = id;
       return {
         session: () => id,
         run: async (prompt) => {
@@ -35,9 +34,20 @@ test(`codex app-server ${manifestField("@openai/codex", "version")} attributes e
       await server?.stop();
       server = undefined;
     },
-  });
-  assert.ok(threadId !== undefined);
-  assert.deepEqual(result.blame, expectedBlame({ agent: "codex", model: codexModel, session: threadId }));
+  };
+}
+
+const appServer = `codex app-server ${manifestField("@openai/codex", "version")}`;
+
+test(`${appServer} attributes each line to its author`, async () => {
+  const result = await runScenario(codexScript, appServerDriver());
+  assert.deepEqual(result.blame, expectedBlame({ agent: "codex", model: codexModel, session: result.session }));
+});
+
+// A failing hook must cost the attribution, never the agent's edits.
+test(`${appServer} makes every edit while the binary is damaged`, async () => {
+  const result = await runScenario(codexScript, appServerDriver(), "damaged");
+  assert.deepEqual(result.blame, expectedWithoutHooks());
 });
 
 test(`codex sdk ${manifestField("@openai/codex-sdk", "version")} attributes each line to its author`, async () => {

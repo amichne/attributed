@@ -16,7 +16,7 @@ keywords:
 | Commits always land | Annotation runs after Git records the commit. If it fails, the commit stays and a message explains why. |
 | Conflicting notes are preserved | Import skips a commit with a different existing note. A push stops when the notes cannot be reconciled. |
 | Your hooks keep running | Attributed edits only its own marked block in each hook file and backs up the previous file. Uninstall removes just that block. |
-| Attribution never blocks an agent | Agent hooks report failures without stopping the tool. Copilot denies a tool call when a pre-tool hook fails, so Copilot checkpoints print the error and exit 0. |
+| Attribution never blocks an agent | Agent hooks report a failure and never pass the binary's own exit status to the agent, so a usage error or a damaged binary cannot stop a tool call. They exit 1, which agents show without blocking. Copilot denies a tool call on any failure, so in Copilot they print the error and exit 0. |
 | Each agent records its own edits | Copilot and Devin also run `.claude/settings.json` hooks. The Claude Code hook skips their input, so their edits are never attributed to Claude Code. |
 | Readable without Attributed | Notes are plain Git notes. `git notes --ref=attributed show <commit>` works after uninstalling. |
 | Hooks share only notes | The pre-push hook fetches and pushes `refs/notes/attributed` to the remote you are already pushing to. After a pull, the hooks fetch it from the branch's upstream remote while the pulled commit has no note. `--local-notes` turns both off. |
@@ -31,6 +31,8 @@ A teammate may clone a repository whose `.claude/settings.json` includes Attribu
 - Agent hooks exit 0 silently, so the agent keeps working.
 - Commits made in the meantime get no note.
 
+A binary that is present but damaged, or too old for the hooks, does not stop the agent either. Each agent hook prints the error, and the edits it could not record count as the commit author's. Hooks that an older release installed can still block the agent in that case. Run `git attributed setup` with the same selection to replace them.
+
 When the binary returns, the next commit resumes annotation. It prints `resuming attribution after commits that were not annotated` once. Lines that passed through the unannotated commits show as `untracked`.
 
 Git hooks call the binary by its absolute path. If you move or reinstall it somewhere else, rerun `git attributed setup` with the same selection so the hooks find it again.
@@ -44,6 +46,7 @@ Git hooks call the binary by its absolute path. If you move or reinstall it some
 
 - **Unobserved lines count as the commit author.** A line changed with no agent checkpoint is labeled human. Telling missing evidence apart from observed human edits is an open proposal.
 - **A shell command's window includes everyone's writes.** A file you save while an agent's shell command or MCP tool runs is attributed to the agent, because nothing tells Attributed which process wrote it.
+- **Shell writes outside the session's repository count as the commit author's.** Attributed watches only the repository that holds the agent's working directory. An edit tool names its file, so that edit is recorded in whichever repository holds the file. A shell command or MCP tool names none, so what it writes to another repository is not recorded, and nothing is recorded when the working directory is in no repository.
 - **Writes after a command returns count as the commit author's.** A command Claude Code runs in the background, or a Codex command that keeps running after its first output, closes its window early. Its later writes carry no agent evidence.
 - **Concurrent shell edits can be ambiguous.** When two sessions run shell commands on the same file and the agent supplies no event ID, a checkpoint can't always be tied to one session.
 - **Attribution is self-reported.** Notes record what local hooks observed. Signing is tracked in [issue #8](https://github.com/amichne/attributed/issues/8).
