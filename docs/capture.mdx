@@ -23,7 +23,7 @@ Attributed records what the agent reports about its own edits, at the moment it 
     Before the edit, the file is stored as a Git blob: that is the human baseline. After the edit, the new content is stored again. Both snapshots and the event metadata are appended to a local checkpoint log in the Git directory.
   </Step>
   <Step title="The commit is annotated">
-    After Git records the commit, the `post-commit` hook replays the pending checkpoints against the committed blobs. Lines that match an agent snapshot are attributed to that agent session. Lines a person changed afterward become human overrides. Everything else belongs to the commit author.
+    After Git records the commit, the `post-commit` hook replays the pending checkpoints against the committed blobs. Lines that match an agent snapshot are attributed to that agent session. Agent lines that a later hook saw a person change become human overrides. Everything else belongs to the commit author.
   </Step>
   <Step title="The note travels with the commit">
     The result is written to `refs/notes/attributed`. The `pre-push` hook shares it with the remote you push to, and rewrite hooks carry it through amend, rebase, reset, and stash.
