@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.2](https://github.com/amichne/attributed/compare/v0.9.1...v0.9.2) (2026-12-23)
+
+
+### Bug Fixes
+
+* keep agent lines through commits, amends, and new branches ([#68](https://github.com/amichne/attributed/issues/68)) ([dae65ab](https://github.com/amichne/attributed/commit/dae65abb5494d41ab72d32878a9ee83af489125a))
+
 ## [0.9.1](https://github.com/amichne/attributed/compare/v0.9.0...v0.9.1) (2026-12-17)
 
 
