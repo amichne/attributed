@@ -127,11 +127,37 @@ func applyRewriteMapping(repo *gitcmd.Repo, mapping rewrite.Mapping) (RewriteRes
 	}
 	completed := make(completedTargets)
 	blocked := make(blockedTargets)
+	annotated, err := amendAnnotated(repo, mapping, state)
+	if err != nil {
+		return RewriteResult{}, err
+	}
+	if annotated {
+		completed[mapping.Pairs[0].New] = true
+		return remapRewriteState(repo, mapping, dataStore, state, RewriteResult{Mapped: 1}, completed, blocked)
+	}
 	result, err := reprojectNotes(repo, mapping, completed, blocked)
 	if err != nil {
 		return RewriteResult{}, err
 	}
 	return remapRewriteState(repo, mapping, dataStore, state, result, completed, blocked)
+}
+
+// amendAnnotated reports whether mapping is an amend whose new commit
+// post-commit annotated already. That note holds more than the old commit's
+// note can give: the edits recorded since the old commit.
+func amendAnnotated(repo *gitcmd.Repo, mapping rewrite.Mapping, state model.State) (bool, error) {
+	if len(mapping.Pairs) != 1 {
+		return false, nil
+	}
+	pair := mapping.Pairs[0]
+	if isZero(pair.New) || state.LastAnnotatedCommit != pair.New {
+		return false, nil
+	}
+	_, noted, err := repo.ReadNote(pair.New)
+	if err != nil || !noted {
+		return false, err
+	}
+	return sameParents(repo, pair.Old, pair.New)
 }
 
 // reprojectNotes writes reprojected notes for the new commits of mapping. It
@@ -600,12 +626,24 @@ func HandlePostMerge(repo *gitcmd.Repo) (RewriteResult, error) {
 	}
 	// Commits reached by a fast-forward were made elsewhere. The clone that
 	// made them maps their amend and cherry-pick attribution.
-	_, fastForward, err := repo.HeadReflogAction()
+	action, fastForward, err := repo.HeadReflogAction()
 	if err != nil {
 		return RewriteResult{}, err
 	}
 	if fastForward {
 		return RewriteResult{}, nil
+	}
+	// An amend is annotated from the replaced commit's note and the edits
+	// recorded since. A replaced commit without a note may still be a
+	// cherry-pick, whose source the message names.
+	if replaced, amended, err := amendedCommit(repo, head, action); err != nil {
+		return RewriteResult{}, err
+	} else if amended {
+		if _, noted, err := repo.ReadNote(replaced); err != nil {
+			return RewriteResult{}, err
+		} else if noted {
+			return annotateAmend(repo)
+		}
 	}
 	if previous, found, previousErr := repo.PreviousHead(); previousErr != nil {
 		return RewriteResult{}, previousErr
@@ -650,6 +688,19 @@ func HandlePostMerge(repo *gitcmd.Repo) (RewriteResult, error) {
 	return applyRewriteMapping(repo, pairs)
 }
 
+func annotateAmend(repo *gitcmd.Repo) (RewriteResult, error) {
+	annotated, err := Annotate(repo)
+	if err != nil {
+		return RewriteResult{}, err
+	}
+	result := RewriteResult{Mapped: 1, Warnings: annotated.Warnings}
+	if !annotated.Noop && !annotated.Skipped {
+		result.Written = 1
+	}
+	return result, nil
+}
+
+// amendMapping maps a commit that a rebase amended while it replayed it.
 func amendMapping(repo *gitcmd.Repo, previous, head string) (rewrite.Mapping, bool, error) {
 	previousParent, err := repo.Parent(previous)
 	if err != nil {
@@ -1083,10 +1134,10 @@ func isSymrefShadow(updates []rewrite.RefUpdate, update rewrite.RefUpdate, attac
 }
 
 // commitAdvance reports whether update moves a branch to a newly created
-// commit whose first parent is the previous tip and that carries no note
-// yet. That is an ordinary commit (or merge), not a reset: pending state and
-// the annotated boundary stay untouched for the post-commit annotation,
-// which validates them. A commit that already carries a note or an invalid
+// commit that continues the previous tip and carries no note yet: its first
+// parent is the tip, or it amends the tip. That is not a reset: pending
+// state and the annotated boundary stay untouched for the post-commit
+// annotation, which validates them. A commit that already carries a note or an invalid
 // note falls through to reset handling. The HEAD reflog action must prove
 // that Git just created the commit through its commit machinery; moving an
 // existing object into place by reset or update-ref runs reset handling,
@@ -1101,14 +1152,18 @@ func commitAdvance(repo *gitcmd.Repo, update rewrite.RefUpdate) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("read commit parents %s: %w", update.New, err)
 	}
-	if len(parents) == 0 || parents[0] != update.Old {
-		return false, nil
-	}
 	action, fastForward, err := repo.HeadReflogAction()
 	if err != nil {
 		return false, err
 	}
-	if fastForward || !commitCreatingAction(action) {
+	amended := strings.HasPrefix(action, amendAction)
+	if amended {
+		if amended, err = sameParents(repo, update.Old, update.New); err != nil {
+			return false, err
+		}
+	}
+	child := len(parents) > 0 && parents[0] == update.Old
+	if fastForward || !commitCreatingAction(action) || !child && !amended {
 		return false, nil
 	}
 	_, found, err := repo.ReadNote(update.New)

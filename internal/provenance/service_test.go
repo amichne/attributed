@@ -1384,7 +1384,7 @@ func assertSelectRecords(t *testing.T, test selectRecordsTestCase) {
 		test.records,
 		state,
 		"refs/heads/main",
-		"parent",
+		[]string{"parent"},
 		"head",
 	)
 	if test.errText != "" {

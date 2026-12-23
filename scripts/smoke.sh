@@ -242,6 +242,37 @@ for WT in "$REPO/.worktrees/wt" "$WORK/wt-sibling"; do
   require "linked worktree blame" "$BLAME" "ai:factory/wt-model"
 done
 
+step "a commit inside a shell command and an amend keep the agent's lines"
+WINDOW="$WORK/window"
+git init -q "$WINDOW"
+git -C "$WINDOW" config user.name "Smoke Test"
+git -C "$WINDOW" config user.email "smoke@example.invalid"
+(cd "$WINDOW" && "$BIN" install-hooks --project --agent claude >/dev/null) || fail "window install-hooks"
+# shell_event TYPE ID records the start (human) or the end (ai) of a command.
+shell_event() {
+  printf '{"session_id":"w","transcript_path":"","tool_name":"Bash","tool_use_id":"%s"}' "$2" |
+    (cd "$WINDOW" && "$BIN" checkpoint claude --type "$1" --hook-input stdin) || fail "shell $1 checkpoint"
+}
+echo base >"$WINDOW/a.txt"
+git -C "$WINDOW" add a.txt
+git -C "$WINDOW" commit -qm base || fail "window base commit"
+shell_event human denied
+echo "written by a person" >>"$WINDOW/a.txt"
+git -C "$WINDOW" commit -qam person || fail "window person commit"
+shell_event human b1
+echo "committed by the command" >>"$WINDOW/a.txt"
+git -C "$WINDOW" commit -qam command || fail "window commit"
+shell_event ai b1
+shell_event human b2
+echo "amended later" >>"$WINDOW/a.txt"
+shell_event ai b2
+AMEND_OUT="$(git -C "$WINDOW" commit -qa --amend -m amended 2>&1)" || fail "window amend: $AMEND_OUT"
+[[ "$AMEND_OUT" != *warning* ]] || fail "the amend warned: $AMEND_OUT"
+BLAME="$(cd "$WINDOW" && "$BIN" blame a.txt)"
+require "person after a denied command" "$(grep "written by a person" <<<"$BLAME")" "human:smoke"
+require "commit inside a command" "$(grep "committed by the command" <<<"$BLAME")" "ai:claude/"
+require "amend after an edit" "$(grep "amended later" <<<"$BLAME")" "ai:claude/"
+
 step "verification, interop exports, and removed commands"
 "$BIN" verify --deep >/dev/null || fail "verify deep"
 "$BIN" export --format gitai | grep -q '"schema_version":"authorship/3.0.0"' || fail "export gitai"

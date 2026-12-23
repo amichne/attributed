@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -830,5 +831,55 @@ func TestAppendCheckpointRejectsUnwritableLog(t *testing.T) {
 	if err := value.AppendCheckpoint(validCheckpoint(2)); err == nil ||
 		!strings.Contains(err.Error(), "read checkpoint tail") {
 		t.Fatalf("AppendCheckpoint(unwritable) = %v, want tail open failure", err)
+	}
+}
+
+func TestStateKeepsWindowCommits(t *testing.T) {
+	t.Parallel()
+	valid := func() model.WindowCommit {
+		return model.WindowCommit{
+			Commit:  "abcd1234",
+			Windows: []uint64{3},
+			Files: map[string]model.UnexplainedFile{
+				"file.txt": {Blob: "abcd5678", Spans: []model.LineSpan{{Start: 1, End: 2}, {Start: 4, End: 4}}, Added: 3},
+			},
+		}
+	}
+	dataStore := New(t.TempDir())
+	state := model.NewState()
+	state.WindowCommits = []model.WindowCommit{valid()}
+	if err := dataStore.WriteState(state); err != nil {
+		t.Fatal(err)
+	}
+	got, err := dataStore.ReadState()
+	if err != nil || !reflect.DeepEqual(got.WindowCommits, state.WindowCommits) {
+		t.Fatalf("window commits = %+v, %v", got.WindowCommits, err)
+	}
+	withFile := func(file model.UnexplainedFile) func(*model.WindowCommit) {
+		return func(commit *model.WindowCommit) {
+			commit.Pending = map[string]model.UnexplainedFile{"file.txt": file}
+		}
+	}
+	for name, damage := range map[string]func(*model.WindowCommit){
+		"commit":         func(commit *model.WindowCommit) { commit.Commit = "bad" },
+		"no window":      func(commit *model.WindowCommit) { commit.Windows = nil },
+		"window 0":       func(commit *model.WindowCommit) { commit.Windows = []uint64{0} },
+		"empty path":     func(commit *model.WindowCommit) { commit.Files[""] = commit.Files["file.txt"] },
+		"blob":           withFile(model.UnexplainedFile{Blob: "bad"}),
+		"negative count": withFile(model.UnexplainedFile{Blob: "abcd5678", Added: -1}),
+		"span order": withFile(model.UnexplainedFile{
+			Blob: "abcd5678", Spans: []model.LineSpan{{Start: 2, End: 3}, {Start: 3, End: 4}},
+		}),
+		"reversed span": withFile(model.UnexplainedFile{Blob: "abcd5678", Spans: []model.LineSpan{{Start: 2, End: 1}}}),
+	} {
+		t.Run(name, func(t *testing.T) {
+			state := model.NewState()
+			commit := valid()
+			damage(&commit)
+			state.WindowCommits = []model.WindowCommit{commit}
+			if err := dataStore.WriteState(state); err == nil {
+				t.Fatal("WriteState accepted an invalid window commit")
+			}
+		})
 	}
 }

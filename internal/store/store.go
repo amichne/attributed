@@ -896,6 +896,38 @@ func validateState(state model.State) error {
 			return fmt.Errorf("pending file %q: %w", path, err)
 		}
 	}
+	for _, commit := range state.WindowCommits {
+		if err := validateWindowCommit(commit); err != nil {
+			return fmt.Errorf("window commit %q: %w", commit.Commit, err)
+		}
+	}
+	return nil
+}
+
+func validateWindowCommit(commit model.WindowCommit) error {
+	if !model.ValidObjectID(commit.Commit) {
+		return errors.New("commit is invalid")
+	}
+	if len(commit.Windows) == 0 || slices.Contains(commit.Windows, 0) {
+		return errors.New("window sequence is missing or 0")
+	}
+	for _, files := range []map[string]model.UnexplainedFile{commit.Files, commit.Pending} {
+		for path, file := range files {
+			if path == "" || !model.ValidObjectID(file.Blob) {
+				return fmt.Errorf("file %q has an invalid path or blob", path)
+			}
+			if file.Added < 0 || file.Deleted < 0 {
+				return fmt.Errorf("file %q has a negative line count", path)
+			}
+			previous := 0
+			for _, span := range file.Spans {
+				if span.Start <= previous || span.End < span.Start {
+					return fmt.Errorf("file %q has unordered line spans", path)
+				}
+				previous = span.End
+			}
+		}
+	}
 	return nil
 }
 
