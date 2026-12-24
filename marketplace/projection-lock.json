@@ -1,8 +1,8 @@
 {
   "files": {
     "commands/git-attributed-setup.toml": "aa586807f70189f1e91adedd553e99b9e9e3673384e338ef1488282886ba6093",
-    "marketplace/git-attributed/.claude-plugin/plugin.json": "ab20a1800cd0f5d5bddc9a976b0912c98d21c42b011f62a47ab65660d307623a",
-    "marketplace/git-attributed/.factory-plugin/plugin.json": "ab20a1800cd0f5d5bddc9a976b0912c98d21c42b011f62a47ab65660d307623a",
+    "marketplace/git-attributed/.claude-plugin/plugin.json": "a6b5db4f4d0f08d6a53a1bb937840eb21d1f85d7034779e3ad24415de29a7292",
+    "marketplace/git-attributed/.factory-plugin/plugin.json": "a6b5db4f4d0f08d6a53a1bb937840eb21d1f85d7034779e3ad24415de29a7292",
     "marketplace/git-attributed/LICENSE": "5739e47ce8e4f54a80975ce5335ab2e56b078e2558d27eab6556650fe032c69a",
     "marketplace/git-attributed/README.md": "b86999f667fd14d353e271b98c7687873a9f490bf7419e7a04f7bcdc6aac9c70",
     "marketplace/git-attributed/commands/git-attributed-setup.md": "67ce14e0f0527ca333e31f80d497d872f95b5f43448f14e44acbb8a661a1b3ce",
@@ -22,6 +22,6 @@
     "marketplace/harness/windsurf/hooks.json": "b231271b15bf8567806190cbe875b4f12989d4e0fcce35b8d64b2c9dc7db18ad"
   },
   "pkl": "0.33.0",
-  "sourceSha": "91010579244ab85624f1911d841aa3b887a4497990469c8a27be84a231f80ef3",
+  "sourceSha": "c8ef4279f20e83ac5c351d13a37280091c80a06830c7687c3e9f3c740ccd0858",
   "version": 1
 }
