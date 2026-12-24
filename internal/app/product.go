@@ -2,7 +2,6 @@ package app
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -287,7 +286,7 @@ func runBlame(env *Env, command *command, args []string) (int, error) {
 		return operationalError(env, command.name, err)
 	}
 	if jsonOutput {
-		if err := writeJSON(env, result); err != nil {
+		if err := blameOutput.write(env, result); err != nil {
 			return operationalError(env, command.name, err)
 		}
 		return ExitSuccess, nil
@@ -404,7 +403,7 @@ func runStatus(env *Env, command *command, args []string) (int, error) {
 			"Copilot also runs the legacy hooks in %s, which can block its edits with older git-attributed releases; run git attributed setup --project --agent copilot to remove them", legacy))
 	}
 	if jsonOutput {
-		if err := writeJSON(env, result); err != nil {
+		if err := statusOutput.write(env, result); err != nil {
 			return operationalError(env, command.name, err)
 		}
 		return ExitSuccess, nil
@@ -502,15 +501,6 @@ func writeWarnings(env *Env, warnings []string) {
 	for _, warning := range warnings {
 		fmt.Fprintf(env.Stderr, "warning: %s\n", warning)
 	}
-}
-
-func writeJSON(env *Env, value any) error {
-	encoder := json.NewEncoder(env.Stdout)
-	encoder.SetEscapeHTML(false)
-	if err := encoder.Encode(value); err != nil {
-		return fmt.Errorf("encode JSON: %w", err)
-	}
-	return nil
 }
 
 func valueOrNone(value string) string {

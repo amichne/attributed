@@ -44,7 +44,7 @@ func runHooks(env *Env, command *command, args []string) (int, error) {
 		return operationalError(env, command.name, err)
 	}
 	if jsonOutput {
-		if err := writeJSON(env, inventoryJSON(inventory)); err != nil {
+		if err := ledgerOutput.write(env, inventoryJSON(inventory)); err != nil {
 			return operationalError(env, command.name, err)
 		}
 		return ExitSuccess, nil

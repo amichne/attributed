@@ -61,7 +61,7 @@ func writeRecoverPreviewResult(
 	jsonOutput bool,
 ) (int, error) {
 	if jsonOutput {
-		if err := writeJSON(env, result); err != nil {
+		if err := recoverOutput.write(env, result); err != nil {
 			return operationalError(env, command.name, err)
 		}
 	} else {
@@ -92,7 +92,7 @@ func runRecoverDrop(
 	}
 	result.Annotation = &annotation
 	if jsonOutput {
-		if err := writeJSON(env, result); err != nil {
+		if err := recoverOutput.write(env, result); err != nil {
 			return operationalError(env, command.name, err)
 		}
 		return ExitSuccess, nil
