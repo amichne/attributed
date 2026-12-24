@@ -171,6 +171,71 @@ func TestFetchNotesBackfillsAndPushesTheForgeCommitNote(t *testing.T) {
 	}
 }
 
+// A cloud session can push notes only to a branch. Another clone merges them
+// after its pull and shares them on the notes ref, and a clone that also
+// shares through the branch pushes its backfilled note there.
+func TestFetchNotesReadsTheNotesBranch(t *testing.T) {
+	t.Parallel()
+	branch := gitcmd.NotesOnBranch.Ref()
+	for name, test := range map[string]struct {
+		onBranch       bool
+		pushed, stayed string
+	}{
+		"clone that shares the ref":    {pushed: attributionNotesRef, stayed: branch},
+		"clone that shares the branch": {onBranch: true, pushed: branch, stayed: attributionNotesRef},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			author, clone, repo := pulledClone(t)
+			before := strings.TrimSpace(git(t, author, "rev-parse", attributionNotesRef))
+			squash, file := squashMergedFeature(t, author)
+			git(t, author, "push", "-q", "origin", attributionNotesRef+":"+branch, "+"+before+":"+attributionNotesRef)
+			remote := strings.TrimSpace(git(t, clone, "remote", "get-url", "origin"))
+			stayed := git(t, remote, "rev-parse", test.stayed)
+			git(t, clone, "pull", "-q", "--ff-only")
+
+			result, err := FetchNotes(repo, FetchNotesOptions{IfMissing: true, OnBranch: test.onBranch, Now: time.Now()})
+			if err != nil || result.Merge.Added != 1 || !result.Pushed ||
+				!reflect.DeepEqual(result.Backfill.Commits, []string{squash}) {
+				t.Fatalf("FetchNotes() = %+v, %v", result, err)
+			}
+			data, _, err := repo.ReadNote(squash)
+			if err != nil {
+				t.Fatal(err)
+			}
+			note, err := notes.Decode(data)
+			if err != nil || !reflect.DeepEqual(note.Files, map[string]model.NoteFile{"file.txt": file}) {
+				t.Fatalf("squash commit note = %+v, %v; want the feature note's file", note, err)
+			}
+			if got, want := git(t, remote, "rev-parse", test.pushed), git(t, clone, "rev-parse", attributionNotesRef); got != want {
+				t.Fatalf("remote %s = %q, want %q", test.pushed, got, want)
+			}
+			if got := git(t, remote, "rev-parse", test.stayed); got != stayed {
+				t.Fatalf("remote %s moved to %q", test.stayed, got)
+			}
+		})
+	}
+}
+
+// A remote may hold notes only on the branch, before any other clone shared
+// them on the notes ref.
+func TestFetchNotesNeedsOnlyOneSource(t *testing.T) {
+	t.Parallel()
+	_, clone, repo := pulledClone(t)
+	remote := strings.TrimSpace(git(t, clone, "remote", "get-url", "origin"))
+	git(t, remote, "update-ref", gitcmd.NotesOnBranch.Ref(), attributionNotesRef)
+	git(t, remote, "update-ref", "-d", attributionNotesRef)
+	git(t, clone, "update-ref", "-d", attributionNotesRef)
+	result, err := FetchNotes(repo, FetchNotesOptions{Remote: "origin", Now: time.Now()})
+	if err != nil || result.Merge.Added != 1 || !result.Merge.FastForwarded {
+		t.Fatalf("FetchNotes(branch only) = %+v, %v", result, err)
+	}
+	git(t, remote, "update-ref", "-d", gitcmd.NotesOnBranch.Ref())
+	if _, err := FetchNotes(repo, FetchNotesOptions{Remote: "origin", Now: time.Now()}); !errors.Is(err, gitcmd.ErrNoRemoteNotes) {
+		t.Fatalf("FetchNotes(neither) error = %v, want ErrNoRemoteNotes", err)
+	}
+}
+
 // A backfilled note that was not pushed yields to a different note the
 // remote holds for the same commit, such as one another clone backfilled
 // first, instead of failing the merge as a conflict.

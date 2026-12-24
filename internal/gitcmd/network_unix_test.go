@@ -46,8 +46,8 @@ func shortNetworkTimeout(t *testing.T) {
 func TestNetworkCommandsStopAtTimeoutWhenTransportOutlivesGit(t *testing.T) {
 	shortNetworkTimeout(t)
 	for name, run := range map[string]func(*Repo) error{
-		"fetch": func(repo *Repo) error { return repo.FetchNotes("origin") },
-		"push":  func(repo *Repo) error { return repo.PushNotes("origin") },
+		"fetch": func(repo *Repo) error { return repo.FetchNotes("origin", NotesOnRef) },
+		"push":  func(repo *Repo) error { return repo.PushNotes("origin", NotesOnRef) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, repo := networkRepo(t, "sleep 30\n")
@@ -76,7 +76,7 @@ func TestNetworkCommandsRunWithoutControllingTerminal(t *testing.T) {
 	_ = tty.Close()
 	marker := filepath.Join(t.TempDir(), "marker")
 	_, repo := networkRepo(t, "if (exec 3</dev/tty) 2>/dev/null; then echo tty; else echo none; fi >'"+marker+"'\nexit 1\n")
-	if err := repo.FetchNotes("origin"); err == nil {
+	if err := repo.FetchNotes("origin", NotesOnRef); err == nil {
 		t.Fatal("fetch through a failing transport succeeded")
 	}
 	data, err := os.ReadFile(marker)

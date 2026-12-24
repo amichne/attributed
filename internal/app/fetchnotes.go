@@ -11,10 +11,12 @@ import (
 	"github.com/amichne/attributed/internal/provenance"
 )
 
-const fetchNotesUsage = "Usage: git-attributed fetch-notes [--remote NAME] [--if-missing]\n\n" +
+const fetchNotesUsage = "Usage: git-attributed fetch-notes [--remote NAME] [--if-missing] [--notes-branch]\n\n" +
 	"Fetch refs/notes/attributed from a remote and merge it into local notes\n" +
 	"the way the pre-push hook does: remote notes only add notes for commits\n" +
-	"that have none. The remote defaults to the current branch's upstream.\n\n" +
+	"that have none. The remote defaults to the current branch's upstream.\n" +
+	"Notes that setup --notes-branch put on the git-attributed/notes branch\n" +
+	"are merged too.\n\n" +
 	"--if-missing fetches only when the upstream commit is in HEAD's history\n" +
 	"and has no note yet, at most three times per upstream commit and a\n" +
 	"minute apart, and never fails. The Git hooks run it this way after a\n" +
@@ -23,7 +25,8 @@ const fetchNotesUsage = "Usage: git-attributed fetch-notes [--remote NAME] [--if
 	"When the upstream commit still has no note, as for a squash, rebase, or\n" +
 	"merge commit GitHub made, which runs no hooks, --if-missing writes the\n" +
 	"notes that the pull request's notes resolve exactly and pushes them to\n" +
-	"the remote. A commit with a file that does not resolve gets no note."
+	"the remote. A commit with a file that does not resolve gets no note.\n" +
+	"--notes-branch pushes them to the git-attributed/notes branch."
 
 func runFetchNotes(env *Env, command *command, args []string) (int, error) {
 	flags := flag.NewFlagSet(command.name, flag.ContinueOnError)
@@ -31,6 +34,7 @@ func runFetchNotes(env *Env, command *command, args []string) (int, error) {
 	flags.SetOutput(&output)
 	remote := flags.String("remote", "", "remote to fetch from; defaults to the upstream remote")
 	ifMissing := flags.Bool("if-missing", false, "fetch only when the upstream commit has no note")
+	onBranch := flags.Bool("notes-branch", false, "push notes to the git-attributed/notes branch")
 	if err := flags.Parse(args); err != nil {
 		return flagError(env, command, output.String(), err)
 	}
@@ -47,6 +51,7 @@ func runFetchNotes(env *Env, command *command, args []string) (int, error) {
 	result, err := provenance.FetchNotes(repo, provenance.FetchNotesOptions{
 		Remote:    *remote,
 		IfMissing: *ifMissing,
+		OnBranch:  *onBranch,
 		Now:       time.Now(),
 	})
 	writeWarnings(env, result.Merge.Warnings)
@@ -66,7 +71,7 @@ func runFetchNotes(env *Env, command *command, args []string) (int, error) {
 			return ExitSuccess, nil
 		}
 		if errors.Is(err, gitcmd.ErrNotesConflict) {
-			fmt.Fprintf(env.Stderr, notesConflictHelp, command.name, err, pushURLSource(result.Remote))
+			fmt.Fprintf(env.Stderr, notesConflictHelp, command.name, err, pushURLSource(result.Remote), result.Source.Ref())
 			return ExitFailure, fmt.Errorf("git-attributed %s: %w", command.name, err)
 		}
 		if errors.Is(err, provenance.ErrNoUpstream) {

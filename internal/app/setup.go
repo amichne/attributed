@@ -11,7 +11,7 @@ import (
 	"github.com/amichne/attributed/internal/hooks"
 )
 
-const hookCommandUsage = "Usage: git-attributed setup [--agent AGENTS] [--git=false] [--local-notes] [--project]\n\n" +
+const hookCommandUsage = "Usage: git-attributed setup [--agent AGENTS] [--git=false] [--local-notes | --notes-branch] [--project]\n\n" +
 	"Install every agent hook and the Git hooks for your user, with no prompts.\n" +
 	"Agent hooks go to each agent's user configuration. Git hooks go to the\n" +
 	"git-attributed Git template, which init.templateDir points every new git\n" +
@@ -22,6 +22,9 @@ const hookCommandUsage = "Usage: git-attributed setup [--agent AGENTS] [--git=fa
 	"--project writes agent hooks to the repository's settings, to commit and\n" +
 	"share, and Git hooks to this repository only.\n" +
 	"--local-notes keeps notes local: no pre-push hook and no notes fetch.\n" +
+	"--notes-branch pushes notes to the branch git-attributed/notes, for a\n" +
+	"remote that accepts only branches, as in a Claude Code cloud session.\n" +
+	"Other clones merge that branch when they fetch notes.\n" +
 	"install-hooks is the same command."
 
 const uninstallUsage = "Usage: git-attributed uninstall [--agent AGENTS] [--git=false] [--project]\n" +
@@ -44,10 +47,10 @@ const (
 
 // hookPlan is the complete set of decisions setup and uninstall apply.
 type hookPlan struct {
-	agents     []string
-	git        bool
-	localNotes bool
-	scope      hookScope
+	agents []string
+	git    bool
+	notes  hooks.NoteSharing
+	scope  hookScope
 }
 
 func (plan hookPlan) agentValue() string {
@@ -62,17 +65,17 @@ func (plan hookPlan) agentValue() string {
 func (plan hookPlan) operations(inRepository bool) []hooks.Options {
 	switch plan.scope {
 	case projectScope:
-		return []hooks.Options{{Agent: plan.agentValue(), Git: plan.git, LocalNotes: plan.localNotes}}
+		return []hooks.Options{{Agent: plan.agentValue(), Git: plan.git, Notes: plan.notes}}
 	case userScope:
 		operations := []hooks.Options{{
-			Agent:      plan.agentValue(),
-			Git:        plan.git,
-			User:       true,
-			Template:   plan.git,
-			LocalNotes: plan.localNotes,
+			Agent:    plan.agentValue(),
+			Git:      plan.git,
+			User:     true,
+			Template: plan.git,
+			Notes:    plan.notes,
 		}}
 		if plan.git && inRepository {
-			operations = append(operations, hooks.Options{Agent: "none", Git: true, LocalNotes: plan.localNotes})
+			operations = append(operations, hooks.Options{Agent: "none", Git: true, Notes: plan.notes})
 		}
 		return operations
 	}
@@ -165,6 +168,7 @@ func parseHookPlan(command *command, args []string) (hookPlan, error) {
 	agent := flags.String("agent", "all", "claude, droid, codex, copilot, devin, a comma-separated list, all, or none")
 	gitHook := flags.Bool("git", true, "manage Git attribution hooks")
 	localNotes := flags.Bool("local-notes", false, "disable automatic attribution note sharing")
+	notesBranch := flags.Bool("notes-branch", false, "share notes through the git-attributed/notes branch")
 	user := flags.Bool("user", false, "use user configuration, the default")
 	project := flags.Bool("project", false, "use repository configuration")
 	// --yes is what setup took to skip its prompts. Setup no longer asks,
@@ -186,14 +190,23 @@ func parseHookPlan(command *command, args []string) (hookPlan, error) {
 	if len(agents) == 0 && !*gitHook {
 		return hookPlan{}, errors.New("select an agent or Git hooks")
 	}
-	if *localNotes && !*gitHook {
-		return hookPlan{}, errors.New("--local-notes requires Git hooks")
+	if *localNotes && *notesBranch {
+		return hookPlan{}, errors.New("--local-notes and --notes-branch are mutually exclusive")
+	}
+	notes := hooks.ShareNotesRef
+	if *localNotes {
+		notes = hooks.KeepNotesLocal
+	} else if *notesBranch {
+		notes = hooks.ShareNotesBranch
+	}
+	if notes != hooks.ShareNotesRef && !*gitHook {
+		return hookPlan{}, errors.New("--local-notes and --notes-branch require Git hooks")
 	}
 	scope := userScope
 	if *project {
 		scope = projectScope
 	}
-	return hookPlan{agents: agents, git: *gitHook, localNotes: *localNotes, scope: scope}, nil
+	return hookPlan{agents: agents, git: *gitHook, notes: notes, scope: scope}, nil
 }
 
 // writeInstallResult reports the files an install changed and what each
@@ -209,8 +222,14 @@ func writeInstallResult(env *Env, plan hookPlan, result hooks.Result) {
 	if result.ConfigChanged {
 		fmt.Fprintln(env.Stdout, "updated global git config init.templateDir")
 	}
-	if plan.git && !plan.localNotes {
-		fmt.Fprintln(env.Stdout, "attribution notes will be pushed automatically")
+	if plan.git {
+		switch plan.notes {
+		case hooks.ShareNotesRef:
+			fmt.Fprintln(env.Stdout, "attribution notes will be pushed automatically")
+		case hooks.ShareNotesBranch:
+			fmt.Fprintln(env.Stdout, "attribution notes will be pushed automatically to the branch git-attributed/notes")
+		case hooks.KeepNotesLocal:
+		}
 	}
 	if !unchanged && slices.Contains(plan.agents, "codex") {
 		fmt.Fprintln(env.Stdout, "Codex runs new hooks only after you trust them: open /hooks in Codex")
