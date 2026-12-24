@@ -1,6 +1,7 @@
 package provenance
 
 import (
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -108,6 +109,34 @@ func TestPushNotesGivesUp(t *testing.T) {
 			Wait: func(time.Duration) { t.Error("waited for a push that cannot pass") },
 		})
 		if err == nil || errors.Is(err, gitcmd.ErrNotesMoved) || result.Pushed {
+			t.Fatalf("PushNotes() = %+v, %v", result, err)
+		}
+	})
+	t.Run("at once when the remote notes are malformed", func(t *testing.T) {
+		t.Parallel()
+		_, clone, repo := pulledClone(t)
+		head := strings.TrimSpace(git(t, clone, "rev-parse", "HEAD"))
+		git(t, clone, "notes", "--ref="+attributionNotesRef, "add", "-f", "-m", "local note", head)
+		local := git(t, clone, "rev-parse", attributionNotesRef)
+		remote := strings.TrimSpace(git(t, clone, "remote", "get-url", "origin"))
+		// mktree refuses a name with a slash, so the tree is written raw.
+		blob, err := hex.DecodeString(strings.TrimSpace(git(t, remote, "rev-parse", "HEAD:file.txt")))
+		if err != nil {
+			t.Fatal(err)
+		}
+		treePath := filepath.Join(t.TempDir(), "tree")
+		if err := os.WriteFile(treePath, []byte("100644 "+head[:2]+"/"+head[2:]+"\x00"+string(blob)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		tree := strings.TrimSpace(git(t, remote, "hash-object", "-t", "tree", "--literally", "-w", treePath))
+		malformed := git(t, remote, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit-tree", tree, "-m", "notes")
+		git(t, remote, "update-ref", attributionNotesRef, strings.TrimSpace(malformed))
+		result, err := PushNotes(repo, PushNotesOptions{
+			Remote: "origin", Target: gitcmd.NotesOnRef,
+			Wait: func(time.Duration) { t.Error("waited for notes that cannot merge") },
+		})
+		if err == nil || result.Pushed || git(t, clone, "rev-parse", attributionNotesRef) != local ||
+			git(t, remote, "rev-parse", attributionNotesRef) != malformed {
 			t.Fatalf("PushNotes() = %+v, %v", result, err)
 		}
 	})
