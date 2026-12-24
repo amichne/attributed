@@ -72,7 +72,7 @@ func TestInstallAndUninstallProjectHooks(t *testing.T) {
 	}
 	if !strings.Contains(string(pushData), "echo existing push") ||
 		!strings.Contains(string(pushData), "refs/notes/attributed:refs/notes/attributed") ||
-		!strings.Contains(string(pushData), "git push --no-verify -- \"$2\"") {
+		!strings.Contains(string(pushData), " push --no-verify -- \"$2\"") {
 		t.Fatalf("pre-push hook = %q", pushData)
 	}
 	if _, err := os.Stat(configPath + ".git-attributed.bak"); err != nil {
@@ -655,11 +655,29 @@ func TestLocalNotesOptOut(t *testing.T) {
 	}
 }
 
+// releasedNotesPushBlocks are the pre-push blocks earlier releases installed.
+func releasedNotesPushBlocks() map[string]string {
+	return map[string]string{
+		"without the notes sync": legacyNotesPushCommand,
+		"without a retry":        singlePushPrefix + "'/old/bin/git-attributed'" + singlePushSuffix,
+	}
+}
+
 func TestInstallUpdatesManagedGitHook(t *testing.T) {
 	t.Parallel()
+	for name, block := range releasedNotesPushBlocks() {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			testInstallUpdatesManagedGitHook(t, block)
+		})
+	}
+}
+
+func testInstallUpdatesManagedGitHook(t *testing.T, released string) {
+	t.Helper()
 	root := hookRepo(t)
 	path := filepath.Join(root, ".git", "hooks", "pre-push")
-	stale := "#!/bin/sh\nexit 0\n\n" + blockStart + "\n" + legacyNotesPushCommand + "\n" + blockEnd + "\n"
+	stale := "#!/bin/sh\nexit 0\n\n" + blockStart + "\n" + released + "\n" + blockEnd + "\n"
 	if err := os.WriteFile(path, []byte(stale), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -680,7 +698,7 @@ func TestInstallUpdatesManagedGitHook(t *testing.T) {
 	}
 	if !strings.HasPrefix(string(data), "#!/bin/sh\n"+blockStart) ||
 		!strings.Contains(string(data), notesPushCommand(executable)) ||
-		strings.Contains(string(data), legacyNotesPushCommand) ||
+		strings.Contains(string(data), released) ||
 		!strings.Contains(string(data), "exit 0") {
 		t.Fatalf("updated hook = %q", data)
 	}
@@ -689,12 +707,22 @@ func TestInstallUpdatesManagedGitHook(t *testing.T) {
 	}
 }
 
-func TestUninstallRemovesLegacyNotesPushBlock(t *testing.T) {
+func TestUninstallRemovesReleasedNotesPushBlocks(t *testing.T) {
 	t.Parallel()
+	for name, block := range releasedNotesPushBlocks() {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			testUninstallRemovesNotesPushBlock(t, block)
+		})
+	}
+}
+
+func testUninstallRemovesNotesPushBlock(t *testing.T, released string) {
+	t.Helper()
 	root := hookRepo(t)
 	path := filepath.Join(root, ".git", "hooks", "pre-push")
 	custom := "#!/bin/sh\necho custom push\n"
-	legacy := "#!/bin/sh\n" + blockStart + "\n" + legacyNotesPushCommand + "\n" + blockEnd + "\necho custom push\n"
+	legacy := "#!/bin/sh\n" + blockStart + "\n" + released + "\n" + blockEnd + "\necho custom push\n"
 	if err := os.WriteFile(path, []byte(legacy), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -715,6 +743,7 @@ func TestNotesPushBlockRecognition(t *testing.T) {
 		want    bool
 	}{
 		{name: "legacy block", command: legacyNotesPushCommand, want: true},
+		{name: "block without a retry", command: singlePushPrefix + "'/old/bin/git-attributed'" + singlePushSuffix, want: true},
 		{name: "other git-attributed path", command: notesPushCommand("/old/bin/git-attributed"), want: true},
 		{name: "windows git-attributed path", command: notesPushCommand(`C:\Tools\git-attributed.exe`), want: true},
 		{name: "foreign executable", command: notesPushCommand("/usr/local/bin/audit-wrapper"), want: false},
@@ -982,7 +1011,7 @@ func TestPrePushSharesNotesOnABranch(t *testing.T) {
 		if _, err := Install(root, Options{Agent: "none", Git: true}); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := hookPush(t, root, 0, "origin", "main"); err == nil {
+		if _, err := hookPush(t, root, 2, "origin", "main"); err == nil {
 			t.Fatal("the remote accepted refs/notes/attributed, so this case tests nothing")
 		}
 		if _, err := Install(root, options); err != nil {
@@ -1042,7 +1071,7 @@ func TestInstallSwitchesNoteSharing(t *testing.T) {
 				t.Fatalf("%s after Install(%d):\n%s", name, step.sharing, data)
 			}
 		}
-		if data := string(mustRead(t, filepath.Join(hooksDir, "pre-push"))); strings.Count(data, "git push") != 1 || !strings.Contains(data, step.push) {
+		if data := string(mustRead(t, filepath.Join(hooksDir, "pre-push"))); strings.Count(data, " push --no-verify ") != 1 || !strings.Contains(data, step.push) {
 			t.Fatalf("pre-push after Install(%d):\n%s", step.sharing, data)
 		}
 	}
@@ -1270,12 +1299,13 @@ func TestPrePushRefusesMalformedRemoteNotes(t *testing.T) {
 	if _, err := Install(root, Options{Agent: "none", Git: true}); err != nil {
 		t.Fatal(err)
 	}
-	calls, err := hookPush(t, root, 0, "origin", "main")
+	calls, err := hookPush(t, root, 2, "origin", "main")
 	if err == nil {
 		t.Fatal("push succeeded over unrelated remote notes")
 	}
-	if calls != "" {
-		t.Fatalf("git-attributed calls = %q, want none", calls)
+	// push-notes fetches with the same checks, which TestPushNotesGivesUp covers.
+	if want := "push-notes --remote origin --url " + remote + "\n"; calls != want {
+		t.Fatalf("git-attributed calls = %q, want %q", calls, want)
 	}
 	for _, object := range []string{gitcmd.RemoteNotesRef, tree} {
 		check := exec.Command("git", "cat-file", "-e", object)
@@ -1359,6 +1389,88 @@ func writeNotesPushHook(t *testing.T, hooksDir, executable string) {
 	}
 }
 
+// refuseNotes makes the remote refuse refs/notes/attributed, as when another
+// clone's push got there first.
+func refuseNotes(t *testing.T, remote string) {
+	t.Helper()
+	hook := "#!/bin/sh\n[ \"$1\" != refs/notes/attributed ]\n"
+	if err := os.WriteFile(filepath.Join(remote, "hooks", "update"), []byte(hook), 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestPrePushRetriesRefusedNotes covers when the hook hands a failed notes push
+// to push-notes, which tells a lost race from any other refusal.
+func TestPrePushRetriesRefusedNotes(t *testing.T) {
+	t.Parallel()
+	options := Options{Agent: "none", Git: true}
+	remoteMain := func(t *testing.T, remote string) string {
+		t.Helper()
+		return strings.TrimSpace(hookGit(t, remote, "rev-parse", "refs/heads/main"))
+	}
+	t.Run("the retry passes", func(t *testing.T) {
+		t.Parallel()
+		root, remote, _ := pushFixture(t)
+		refuseNotes(t, remote)
+		if _, err := Install(root, options); err != nil {
+			t.Fatal(err)
+		}
+		calls, err := hookPush(t, root, 0, "origin", "main")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := "push-notes --remote origin --url " + remote + "\n"; calls != want {
+			t.Fatalf("git-attributed calls = %q, want %q", calls, want)
+		}
+		if got, want := remoteMain(t, remote), strings.TrimSpace(hookGit(t, root, "rev-parse", "HEAD")); got != want {
+			t.Fatalf("remote main = %q, want %q", got, want)
+		}
+	})
+	t.Run("the retry fails", func(t *testing.T) {
+		t.Parallel()
+		root, remote, before := pushFixture(t)
+		refuseNotes(t, remote)
+		if _, err := Install(root, options); err != nil {
+			t.Fatal(err)
+		}
+		calls, err := hookPush(t, root, 1, "origin", "main")
+		if err == nil || !strings.HasPrefix(calls, "push-notes ") || remoteMain(t, remote) != before {
+			t.Fatalf("push = %v with calls %q", err, calls)
+		}
+	})
+	t.Run("not when the remote is out of reach", func(t *testing.T) {
+		t.Parallel()
+		root, remote, _ := pushFixture(t)
+		if _, err := Install(root, options); err != nil {
+			t.Fatal(err)
+		}
+		// Git has already reached the remote when the hook starts.
+		path := filepath.Join(root, ".git", "hooks", "pre-push")
+		hook := strings.Replace(string(mustRead(t, path)), "#!/bin/sh\n",
+			"#!/bin/sh\nmv '"+remote+"' '"+remote+".gone'\n", 1)
+		if err := os.WriteFile(path, []byte(hook), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if calls, err := hookPush(t, root, 0, "origin", "main"); err == nil || calls != "" {
+			t.Fatalf("push = %v with calls %q", err, calls)
+		}
+	})
+	t.Run("not from another directory", func(t *testing.T) {
+		t.Parallel()
+		root, remote, before := pushFixture(t)
+		refuseNotes(t, remote)
+		if _, err := Install(root, options); err != nil {
+			t.Fatal(err)
+		}
+		// push-notes would find another repository from here and push its notes.
+		calls, err := hookRun(t, hookRepo(t), 0,
+			"--git-dir="+filepath.Join(root, ".git"), "--work-tree="+root, "push", "origin", "main")
+		if err == nil || calls != "" || remoteMain(t, remote) != before {
+			t.Fatalf("push = %v with calls %q", err, calls)
+		}
+	})
+}
+
 func TestPrePushRunsCustomHookOnce(t *testing.T) {
 	t.Parallel()
 	root, _, _ := pushFixture(t)
@@ -1395,7 +1507,7 @@ func TestPrePushStopsBranchWhenNotesFail(t *testing.T) {
 	if _, err := Install(root, Options{Agent: "none", Git: true}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := hookPush(t, root, 0, "origin", "main"); err == nil {
+	if _, err := hookPush(t, root, 2, "origin", "main"); err == nil {
 		t.Fatal("push succeeded despite rejected notes")
 	}
 	remoteHead := strings.TrimSpace(hookGit(t, remote, "rev-parse", "refs/heads/main"))
@@ -1447,11 +1559,11 @@ func TestPrePushNeverOverwritesNotes(t *testing.T) {
 	if _, err := Install(second, Options{Agent: "none", Git: true}); err != nil {
 		t.Fatal(err)
 	}
-	calls, err := hookPush(t, second, 0, "origin", "main")
+	calls, err := hookPush(t, second, 2, "origin", "main")
 	if err == nil {
 		t.Fatal("push accepted divergent notes")
 	}
-	if calls != "merge-notes --remote origin\n" {
+	if want := "merge-notes --remote origin\npush-notes --remote origin --url " + remote + "\n"; calls != want {
 		t.Fatalf("git-attributed calls = %q", calls)
 	}
 	if got := strings.TrimSpace(hookGit(t, second, "rev-parse", "refs/notes/attributed")); got != localNotes {

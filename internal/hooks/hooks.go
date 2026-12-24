@@ -425,8 +425,46 @@ fi`
 //     skips it. Bare repositories skip it too, because merge-notes needs a
 //     work tree. A failed fetch, for example when the remote has no notes
 //     yet, also falls back to the plain notes push.
+//   - Exit status 1 from the notes push means that the remote refused the
+//     notes, most often because another clone pushed its own after the fetch.
+//     push-notes merges those and tries again, and it fails at once on any
+//     other refusal. A remote out of reach exits 128 and gets no retry.
+//   - The first push stays in the hook, because push-notes asks for no
+//     password and leaves out the configuration of git -c. The retry runs
+//     under the same condition as merge-notes, or it would push the notes of
+//     another repository.
 const (
 	notesPushPrefix = `if git show-ref --verify --quiet refs/notes/attributed; then
+  attributed_bin=`
+	notesPushSuffix = `
+  attributed_sync=false
+  if [ "$(git rev-parse --is-bare-repository)" = false ] &&
+    [ "$(git rev-parse --absolute-git-dir)" = \
+      "$(unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR; git rev-parse --absolute-git-dir 2>/dev/null)" ]; then
+    attributed_sync=true
+    if git -c fetch.fsckObjects=true fetch --quiet --no-tags --no-recurse-submodules \
+      --no-write-fetch-head --no-auto-maintenance --no-filter --refmap= -- "$2" \
+      "+refs/notes/attributed:` + gitcmd.RemoteNotesRef + `" 2>/dev/null; then
+      "$attributed_bin" merge-notes --remote "$1" || [ $? -ne 1 ] || exit 1
+    fi
+  fi
+  git -c advice.pushUpdateRejected=false push --no-verify -- "$2" refs/notes/attributed:refs/notes/attributed || {
+    [ $? -eq 1 ] && [ "$attributed_sync" = true ] &&
+      echo "git-attributed: the remote refused the notes; merging its notes and trying again" >&2 &&
+      "$attributed_bin" push-notes --remote "$1" --url "$2"
+  } || exit 1
+fi`
+)
+
+func notesPushCommand(executable string) string {
+	return notesPushPrefix + quoteExecutable(executable) + notesPushSuffix
+}
+
+// singlePushPrefix and singlePushSuffix are the pre-push block up to v0.10.0,
+// which pushed the notes only once. Like legacyNotesPushCommand, it stays
+// recognized.
+const (
+	singlePushPrefix = `if git show-ref --verify --quiet refs/notes/attributed; then
   if [ "$(git rev-parse --is-bare-repository)" = false ] &&
     [ "$(git rev-parse --absolute-git-dir)" = \
       "$(unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR; git rev-parse --absolute-git-dir 2>/dev/null)" ] &&
@@ -434,15 +472,11 @@ const (
       --no-write-fetch-head --no-auto-maintenance --no-filter --refmap= -- "$2" \
       "+refs/notes/attributed:` + gitcmd.RemoteNotesRef + `" 2>/dev/null; then
     `
-	notesPushSuffix = ` merge-notes --remote "$1" || [ $? -ne 1 ] || exit 1
+	singlePushSuffix = ` merge-notes --remote "$1" || [ $? -ne 1 ] || exit 1
   fi
   git push --no-verify -- "$2" refs/notes/attributed:refs/notes/attributed || exit 1
 fi`
 )
-
-func notesPushCommand(executable string) string {
-	return notesPushPrefix + quoteExecutable(executable) + notesPushSuffix
-}
 
 // The branch variant is for a remote that accepts only branches. push-notes
 // merges the notes from both places and pushes them, and starts over when
@@ -481,11 +515,17 @@ func isNotesPushCommand(command string) bool {
 	if command == legacyNotesPushCommand {
 		return true
 	}
-	if body, found := strings.CutPrefix(command, notesBranchPushPrefix); found {
-		return commandHasGitAttributedExecutable(body, notesBranchPushSuffix)
+	for _, block := range []struct{ prefix, suffix string }{
+		{notesPushPrefix, notesPushSuffix},
+		{singlePushPrefix, singlePushSuffix},
+		{notesBranchPushPrefix, notesBranchPushSuffix},
+	} {
+		if body, found := strings.CutPrefix(command, block.prefix); found &&
+			commandHasGitAttributedExecutable(body, block.suffix) {
+			return true
+		}
 	}
-	return strings.HasPrefix(command, notesPushPrefix) &&
-		commandHasGitAttributedExecutable(strings.TrimPrefix(command, notesPushPrefix), notesPushSuffix)
+	return false
 }
 
 // fetchNotesSignature fetches the notes of commits a pull brought before
