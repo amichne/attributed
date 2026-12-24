@@ -8,6 +8,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+import type { CommandOutput } from "./contracts.ts";
 import type { EgressGuard } from "./egress.ts";
 
 /** An absolute path to an executable git-attributed binary. */
@@ -34,6 +35,8 @@ export type ChildEnv = Readonly<Record<string, string>>;
 /** The commit author of every human edit; blame names human lines by the email's local part. */
 export const human = { name: "Ada Lovelace", email: "ada@example.invalid", identity: "ada" } as const;
 
+type NotAttributed<Args extends readonly string[]> = Args extends readonly ["attributed", ...(readonly string[])] ? never : unknown;
+
 export type Sandbox = {
   readonly root: string;
   readonly home: string;
@@ -41,10 +44,10 @@ export type Sandbox = {
   readonly codexHome: string;
   readonly copilotHome: string;
   readonly env: ChildEnv;
-  /** Runs git in the repository and returns stdout. */
-  readonly git: (args: readonly string[]) => string;
-  /** Runs `git attributed` in the repository and returns stdout. */
-  readonly attributed: (args: readonly string[]) => string;
+  /** Runs git in the repository and returns stdout. The binary under test has its own typed entry, `attributed`. */
+  readonly git: <const Args extends readonly string[]>(args: Args & NotAttributed<Args>) => string;
+  /** Runs `git attributed <command> --json` in the repository and returns what it prints. */
+  readonly attributed: <Command extends keyof CommandOutput>(command: Command, ...args: readonly string[]) => CommandOutput[Command];
   readonly write: (file: string, text: string) => void;
   readonly read: (file: string) => string;
   /**
@@ -96,7 +99,9 @@ export function createSandbox(binary: AttributedBinary, egress: EgressGuard): Sa
     copilotHome,
     env,
     git: (args) => run("git", args),
-    attributed: (args) => run("git", ["attributed", ...args]),
+    // The Go types that write this output generate CommandOutput, and the binary under test comes from the same commit.
+    attributed: <Command extends keyof CommandOutput>(command: Command, ...args: readonly string[]) =>
+      JSON.parse(run("git", ["attributed", command, "--json", ...args])) as CommandOutput[Command],
     write: (file, text) => fs.writeFileSync(path.join(repo, file), text),
     read: (file) => fs.readFileSync(path.join(repo, file), "utf8"),
     damageBinary: () => {

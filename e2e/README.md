@@ -38,6 +38,16 @@ The Copilot tests cover the three ways an application can configure hook loading
 
 The Copilot tests cover the runtime the SDK bundles, which its manifest names as `copilotCliVersion`. They do not run the standalone `copilot` CLI.
 
+## Where the output types come from
+
+`src/contracts.ts` holds the TypeScript types of `blame --json` and `verify --json`. It is generated from the Go types that write the JSON, so no hand-written copy can drift. After a change to one of those types, regenerate it from the repository root:
+
+```bash
+go test ./internal/app -run TestTypeScriptContracts -update-contracts
+```
+
+`go test ./...` fails when the file is stale, and `npm run typecheck` fails when a test reads a field that the binary does not print. To read another command's JSON, add its output to `readInTypeScript` in `internal/app/contracts_test.go`. `ATTRIBUTED_BIN` must come from the same commit as the tests.
+
 ## What keeps the run sealed
 
 - **Inference goes to the canned model:** Each agent's provider configuration names only the canned server as its model endpoint. No credential exists in the sandbox for any other.

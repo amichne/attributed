@@ -14,6 +14,9 @@ LICENSE.* text
 .gitattributes text
 .editorconfig text
 
+# Written by a generator; see the first line of the file.
+e2e/src/contracts.ts text eol=lf linguist-generated
+
 # Documentation media
 *.gif binary
 *.png binary

@@ -10,6 +10,7 @@ import (
 
 	"github.com/amichne/attributed/internal/engine"
 	"github.com/amichne/attributed/internal/gitcmd"
+	"github.com/amichne/attributed/internal/jsonlist"
 	"github.com/amichne/attributed/internal/model"
 	"github.com/amichne/attributed/internal/notes"
 )
@@ -36,7 +37,7 @@ type verifyResult struct {
 		Total     int `json:"total"`
 		Annotated int `json:"annotated"`
 	} `json:"commits"`
-	Issues []verifyIssue `json:"issues"`
+	Issues jsonlist.List[verifyIssue] `json:"issues"`
 }
 
 func runVerify(env *Env, command *command, args []string) (int, error) {
@@ -61,7 +62,7 @@ func runVerify(env *Env, command *command, args []string) (int, error) {
 		return operationalError(env, command.name, err)
 	}
 	if jsonOutput {
-		if err := writeJSON(env, result); err != nil {
+		if err := verifyOutput.write(env, result); err != nil {
 			return operationalError(env, command.name, err)
 		}
 	} else {

@@ -13,6 +13,7 @@ import (
 
 	"github.com/amichne/attributed/internal/engine"
 	"github.com/amichne/attributed/internal/gitcmd"
+	"github.com/amichne/attributed/internal/jsonlist"
 	"github.com/amichne/attributed/internal/lock"
 	"github.com/amichne/attributed/internal/model"
 	"github.com/amichne/attributed/internal/notes"
@@ -1446,7 +1447,7 @@ type BlameResult struct {
 	File     string                       `json:"file"`
 	Blob     string                       `json:"blob"`
 	Commit   string                       `json:"commit"`
-	Lines    []BlameLine                  `json:"lines"`
+	Lines    jsonlist.List[BlameLine]     `json:"lines"`
 	Sessions map[string]model.NoteSession `json:"sessions,omitempty"`
 	Warnings []string                     `json:"warnings,omitempty"`
 }
