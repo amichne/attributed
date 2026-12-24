@@ -17,7 +17,7 @@ import (
 // cannot stop what the hook refused, so the compare step comes first.
 const notesConflictHelp = `git-attributed %[1]s: %[2]v; nothing was changed
 Fetch the remote notes and compare both versions of the note first:
-  git -c fetch.fsckObjects=true fetch --no-tags --refmap= %[3]s +refs/notes/attributed:refs/notes/attributed-remote
+  git -c fetch.fsckObjects=true fetch --no-tags --refmap= %[3]s +%[4]s:refs/notes/attributed-remote
   git notes --ref=refs/notes/attributed show <commit>
   git notes --ref=refs/notes/attributed-remote show <commit>
 The merge below takes a remote change or removal without a conflict when
@@ -47,7 +47,7 @@ func runMergeNotes(env *Env, command *command, args []string) (int, error) {
 	result, err := provenance.MergeRemoteNotes(repo)
 	writeWarnings(env, result.Warnings)
 	if errors.Is(err, gitcmd.ErrNotesConflict) {
-		fmt.Fprintf(env.Stderr, notesConflictHelp, command.name, err, pushURLSource(*remote))
+		fmt.Fprintf(env.Stderr, notesConflictHelp, command.name, err, pushURLSource(*remote), gitcmd.NotesOnRef.Ref())
 		return ExitFailure, fmt.Errorf("git-attributed %s: %w", command.name, err)
 	}
 	if err != nil {

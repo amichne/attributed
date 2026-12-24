@@ -73,6 +73,7 @@ Your own hooks keep running. Git copies a template file only where the repositor
 | `--git` | `true` | `--git=false` skips the Git hooks |
 | `--project` | off | Write agent hooks to the repository's settings, to commit and share, and Git hooks to this repository only |
 | `--local-notes` | off | Keep notes local; skip the `pre-push` hook and the notes fetch after a pull |
+| `--notes-branch` | off | Push notes to the branch `git-attributed/notes`, for a remote that [accepts only branches](/git#remotes-that-accept-only-branches) |
 
 ```bash
 git attributed setup --agent claude,codex --local-notes

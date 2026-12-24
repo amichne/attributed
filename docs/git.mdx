@@ -14,7 +14,7 @@ Attributed stores everything in your repository with ordinary Git objects, refs,
 
 | Where | What | Leaves your machine |
 | --- | --- | --- |
-| `refs/notes/attributed` | One JSON note per commit with the attributed line ranges | Yes, with pushes, unless you install with `--local-notes` |
+| `refs/notes/attributed` | One JSON note per commit with the attributed line ranges | Yes, with pushes, unless you install with `--local-notes`. With `--notes-branch`, to the branch `git-attributed/notes` |
 | `refs/notes/attributed-stash` and `refs/notes/attributed-stash-owner` | Attribution for stashed work | No |
 | `refs/worktree/attributed/checkpoints` | Keeps the snapshot blobs of uncommitted agent edits reachable | No |
 | `refs/worktree/attributed/remote-notes` | Remote notes fetched while a push merges them, removed afterward | No |
@@ -52,7 +52,7 @@ Setup adds a marked block to each Git hook below. Your own code in the same hook
 | `post-rewrite` | Carries attribution through amend and rebase, and fetches the notes of pulled commits |
 | `post-checkout` | Follows branch switches, and moves the evidence of uncommitted edits to a branch at the same commit |
 | `reference-transaction` | Follows ref moves outside commits, such as `git reset` and `git stash` |
-| `pre-push` | Merges and pushes `refs/notes/attributed`. `--local-notes` skips it |
+| `pre-push` | Merges and pushes `refs/notes/attributed`. `--notes-branch` pushes it to a branch, and `--local-notes` skips it |
 
 Agent hooks go in each agent's own hook file, listed in [Setup](/setup#agent-requirements). Attributed adds its entries beside any hooks already there and removes only those entries. It owns `.github/hooks/git-attributed.json` alone, so uninstall deletes that file.
 
@@ -77,6 +77,20 @@ A commit made on top of a pulled merge builds on that merge's note. So after `gi
 ```bash
 git attributed fetch-notes
 ```
+
+## Remotes that accept only branches
+
+A Claude Code cloud session reaches GitHub through a proxy that refuses every push except to a branch. The refused notes push stops the branch push too. Set up Attributed in such a clone with `--notes-branch`:
+
+```bash
+git attributed setup --notes-branch
+```
+
+The `pre-push` hook then pushes the notes to the branch `git-attributed/notes` on the same remote. Your other clones need no flag: each time they fetch notes, they read `refs/notes/attributed` and that branch, and their next notes push puts the merged notes on `refs/notes/attributed`. Every clone needs a version that has `--notes-branch`; earlier versions ignore the branch.
+
+Several sessions can work at the same time, on different branches and from different commits. Each note belongs to one commit, so their notes do not collide. When two sessions push at once, the hook merges the other session's notes and tries again, up to 12 times. If notes still cannot be pushed, the push stops, and you can push again.
+
+The branch has its own history and holds only notes, so do not merge it into another branch. While the remote has no branch at all, the hook leaves the notes for the next push, because GitHub makes the first branch it receives the default.
 
 ## Use plain Git
 

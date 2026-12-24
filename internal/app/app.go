@@ -140,6 +140,12 @@ func commands() []*command {
 			run: runMergeNotes,
 		},
 		{
+			name:  "push-notes",
+			short: "merge and push attribution notes to a remote",
+			usage: pushNotesUsage,
+			run:   runPushNotes,
+		},
+		{
 			name:  "export",
 			short: "export attribution to an interop format",
 			usage: "Usage: git-attributed export --format gitai|agent-trace [--commit REV] [--output FILE]\n\n" +
