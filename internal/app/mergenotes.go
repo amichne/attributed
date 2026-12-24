@@ -34,7 +34,6 @@ func runMergeNotes(env *Env, command *command, args []string) (int, error) {
 	var output strings.Builder
 	flags.SetOutput(&output)
 	remote := flags.String("remote", "", "remote name shown in the manual merge steps")
-	onBranch := flags.Bool("notes-branch", false, "the notes came from the git-attributed/notes branch")
 	if err := flags.Parse(args); err != nil {
 		return flagError(env, command, output.String(), err)
 	}
@@ -45,14 +44,10 @@ func runMergeNotes(env *Env, command *command, args []string) (int, error) {
 	if err != nil {
 		return operationalError(env, command.name, err)
 	}
-	source := gitcmd.NotesOnRef
-	if *onBranch {
-		source = gitcmd.NotesOnBranch
-	}
 	result, err := provenance.MergeRemoteNotes(repo)
 	writeWarnings(env, result.Warnings)
 	if errors.Is(err, gitcmd.ErrNotesConflict) {
-		fmt.Fprintf(env.Stderr, notesConflictHelp, command.name, err, pushURLSource(*remote), source.Ref())
+		fmt.Fprintf(env.Stderr, notesConflictHelp, command.name, err, pushURLSource(*remote), gitcmd.NotesOnRef.Ref())
 		return ExitFailure, fmt.Errorf("git-attributed %s: %w", command.name, err)
 	}
 	if err != nil {

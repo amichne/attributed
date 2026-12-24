@@ -599,6 +599,46 @@ CLOUD_NOTE="$(git --git-dir="$CLOUD/remote.git" notes --ref=attributed show main
   fail "cloud: the notes ref has no note for the squash commit"
 require "cloud session on the notes ref" "$CLOUD_NOTE" '"session":"cloud"'
 
+step "agents on separate branches push their notes at the same time"
+# Each agent works in its own clone, starts from a different commit of main,
+# and pushes while the others do. No push may fail or lose a note.
+PARALLEL="$WORK/parallel"
+mkdir -p "$PARALLEL"
+git init -q --bare -b main "$PARALLEL/remote.git" || fail "parallel: bare remote"
+git --git-dir="$PARALLEL/remote.git" config receive.autogc false
+git clone -q --no-local --template= "$PARALLEL/remote.git" "$PARALLEL/seed" 2>/dev/null || fail "parallel: clone seed"
+git -C "$PARALLEL/seed" config user.name seed
+git -C "$PARALLEL/seed" config user.email seed@example.invalid
+for agent in 1 2 3 4 5 6; do
+  printf '%s\n' "$agent" >"$PARALLEL/seed/main.txt"
+  git -C "$PARALLEL/seed" add main.txt
+  git -C "$PARALLEL/seed" commit -qm "main $agent" || fail "parallel: main $agent"
+  git -C "$PARALLEL/seed" push -q origin HEAD:main || fail "parallel: push main $agent"
+  AGENT="$PARALLEL/$agent"
+  git clone -q --no-local --template= "$PARALLEL/remote.git" "$AGENT" || fail "parallel: clone $agent"
+  git -C "$AGENT" config user.name "agent $agent"
+  git -C "$AGENT" config user.email "agent@example.invalid"
+  (cd "$AGENT" && "$BIN" install-hooks --project --agent none --notes-branch >/dev/null) || fail "parallel: hooks $agent"
+  git -C "$AGENT" switch -q -c "work$agent"
+  printf 'ai\n' >"$AGENT/agent.txt"
+  (cd "$AGENT" && printf '%s' '{"transcript_path":"","session_id":"s","tool_name":"Write","tool_input":{"file_path":"agent.txt"},"model":"m"}' |
+    "$BIN" checkpoint claude --type ai --hook-input stdin >/dev/null) || fail "parallel: checkpoint $agent"
+  git -C "$AGENT" add agent.txt
+  git -C "$AGENT" commit -qm "work $agent" 2>/dev/null || fail "parallel: commit $agent"
+done
+PUSHES=()
+for agent in 1 2 3 4 5 6; do
+  git -C "$PARALLEL/$agent" push -q origin "work$agent" >"$PARALLEL/$agent.log" 2>&1 &
+  PUSHES+=("$!")
+done
+for agent in 1 2 3 4 5 6; do
+  wait "${PUSHES[$((agent - 1))]}" || fail "parallel: push $agent: $(cat "$PARALLEL/$agent.log")"
+done
+PARALLEL_NOTES="$(git --git-dir="$PARALLEL/remote.git" ls-tree -r --name-only git-attributed/notes | tr -d /)"
+for agent in 1 2 3 4 5 6; do
+  require "note of agent $agent" "$PARALLEL_NOTES" "$(git -C "$PARALLEL/$agent" rev-parse HEAD)"
+done
+
 step "uninstall removes managed hooks only"
 "$BIN" uninstall --project --agent none >/dev/null || fail "uninstall"
 grep -q "USER-HOOK-RAN" .git/hooks/pre-commit || fail "user hook deleted"

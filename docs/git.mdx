@@ -88,6 +88,8 @@ git attributed setup --notes-branch
 
 The `pre-push` hook then pushes the notes to the branch `git-attributed/notes` on the same remote. Your other clones need no flag: each time they fetch notes, they read `refs/notes/attributed` and that branch, and their next notes push puts the merged notes on `refs/notes/attributed`. Every clone needs a version that has `--notes-branch`; earlier versions ignore the branch.
 
+Several sessions can work at the same time, on different branches and from different commits. Each note belongs to one commit, so their notes do not collide. When two sessions push at once, the hook merges the other session's notes and tries again, up to 12 times. If notes still cannot be pushed, the push stops, and you can push again.
+
 The branch has its own history and holds only notes, so do not merge it into another branch. While the remote has no branch at all, the hook leaves the notes for the next push, because GitHub makes the first branch it receives the default.
 
 ## Use plain Git

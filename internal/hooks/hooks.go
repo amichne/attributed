@@ -444,30 +444,32 @@ func notesPushCommand(executable string) string {
 	return notesPushPrefix + quoteExecutable(executable) + notesPushSuffix
 }
 
-// The branch variant is for a remote that accepts only branches. It merges
-// the notes from both places first, so the branch push is a fast-forward and
-// a note another clone already shared wins over one backfilled here.
+// The branch variant is for a remote that accepts only branches. push-notes
+// merges the notes from both places and pushes them, and starts over when
+// another clone pushed in between, which is common when several cloud
+// sessions work at the same time.
 //
 // Notes go out before the branch being pushed, and a forge makes the first
 // branch of an empty repository its default. The notes therefore wait for
 // the next push while the remote has no branch.
+//
+// As above, only exit status 1 stops the push, and the plain push that never
+// forces covers a repository or binary that cannot run the sync.
 const (
 	notesBranchPushPrefix = `if git show-ref --verify --quiet refs/notes/attributed &&
   [ -n "$(git ls-remote --heads -- "$2" 2>/dev/null)" ]; then
+  attributed_status=2
   if [ "$(git rev-parse --is-bare-repository)" = false ] &&
     [ "$(git rev-parse --absolute-git-dir)" = \
       "$(unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR; git rev-parse --absolute-git-dir 2>/dev/null)" ]; then
-    for attributed_notes in refs/notes/attributed refs/heads/git-attributed/notes; do
-      git -c fetch.fsckObjects=true fetch --quiet --no-tags --no-recurse-submodules \
-        --no-write-fetch-head --no-auto-maintenance --no-filter --refmap= -- "$2" \
-        "+$attributed_notes:` + gitcmd.RemoteNotesRef + `" 2>/dev/null || continue
-      attributed_flag=
-      [ "$attributed_notes" = refs/notes/attributed ] || attributed_flag=--notes-branch
-      `
-	notesBranchPushSuffix = ` merge-notes --remote "$1" $attributed_flag || [ $? -ne 1 ] || exit 1
-    done
+    `
+	notesBranchPushSuffix = ` push-notes --notes-branch --remote "$1" --url "$2" && attributed_status=0 || attributed_status=$?
   fi
-  git push --no-verify -- "$2" refs/notes/attributed:refs/heads/git-attributed/notes || exit 1
+  case $attributed_status in
+  0) ;;
+  1) exit 1 ;;
+  *) git push --no-verify -- "$2" refs/notes/attributed:refs/heads/git-attributed/notes || exit 1 ;;
+  esac
 fi`
 )
 

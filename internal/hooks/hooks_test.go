@@ -940,7 +940,42 @@ func TestPrePushSharesNotesOnABranch(t *testing.T) {
 	t.Parallel()
 	const branch = "refs/heads/git-attributed/notes"
 	options := Options{Agent: "none", Git: true, Notes: ShareNotesBranch}
-	t.Run("remote refuses the notes ref", func(t *testing.T) {
+	rev := func(t *testing.T, dir, ref string) string {
+		t.Helper()
+		return strings.TrimSpace(hookGit(t, dir, "for-each-ref", "--format=%(objectname)", ref))
+	}
+	t.Run("push-notes does the push", func(t *testing.T) {
+		t.Parallel()
+		root, remote, _ := pushFixture(t)
+		if _, err := Install(root, options); err != nil {
+			t.Fatal(err)
+		}
+		calls, err := hookPush(t, root, 0, "origin", "main")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := "push-notes --notes-branch --remote origin --url " + remote + "\n"; calls != want {
+			t.Fatalf("git-attributed calls = %q, want %q", calls, want)
+		}
+		// The helper pushes nothing, and the hook must not push in its place.
+		if got := rev(t, remote, branch); got != "" {
+			t.Fatalf("the hook pushed the notes branch %s itself", got)
+		}
+	})
+	t.Run("a failed push-notes stops the push", func(t *testing.T) {
+		t.Parallel()
+		root, remote, before := pushFixture(t)
+		if _, err := Install(root, options); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := hookPush(t, root, 1, "origin", "main"); err == nil {
+			t.Fatal("push succeeded after push-notes failed")
+		}
+		if got := rev(t, remote, "refs/heads/main"); got != before {
+			t.Fatalf("remote HEAD advanced to %q, want %q", got, before)
+		}
+	})
+	t.Run("an older binary leaves a plain push to a remote that refuses the notes ref", func(t *testing.T) {
 		t.Parallel()
 		root, remote, _ := pushFixture(t)
 		branchesOnly(t, remote)
@@ -953,56 +988,14 @@ func TestPrePushSharesNotesOnABranch(t *testing.T) {
 		if _, err := Install(root, options); err != nil {
 			t.Fatal(err)
 		}
-		for _, want := range []string{"", "merge-notes --remote origin --notes-branch\n"} {
-			calls, err := hookPush(t, root, 0, "origin", "main")
-			if err != nil {
-				t.Fatal(err)
-			}
-			if calls != want {
-				t.Fatalf("git-attributed calls = %q, want %q", calls, want)
-			}
-			for _, refs := range [][2]string{{"refs/notes/attributed", branch}, {"HEAD", "refs/heads/main"}} {
-				if local, pushed := hookGit(t, root, "rev-parse", refs[0]), hookGit(t, remote, "rev-parse", refs[1]); local != pushed {
-					t.Fatalf("remote %s = %q, want %q", refs[1], pushed, local)
-				}
-			}
-			for _, next := range [][]string{
-				{"commit", "--allow-empty", "-m", "next"},
-				{"notes", "--ref=refs/notes/attributed", "add", "-m", "next", "HEAD"},
-			} {
-				if _, err := hookRun(t, root, 0, next...); err != nil {
-					t.Fatal(err)
-				}
-			}
-		}
-	})
-	t.Run("notes on the ref merge first", func(t *testing.T) {
-		t.Parallel()
-		root, _, _ := pushFixture(t)
-		hookGit(t, root, "push", "origin", "refs/notes/attributed", "refs/notes/attributed:"+branch)
-		if _, err := Install(root, options); err != nil {
+		if _, err := hookPush(t, root, 2, "origin", "main"); err != nil {
 			t.Fatal(err)
 		}
-		calls, err := hookPush(t, root, 0, "origin", "main")
-		if err != nil {
-			t.Fatal(err)
+		if got, want := rev(t, remote, branch), rev(t, root, "refs/notes/attributed"); got != want {
+			t.Fatalf("remote notes branch = %q, want %q", got, want)
 		}
-		if want := "merge-notes --remote origin\nmerge-notes --remote origin --notes-branch\n"; calls != want {
-			t.Fatalf("git-attributed calls = %q, want %q", calls, want)
-		}
-	})
-	t.Run("a failed merge stops the push", func(t *testing.T) {
-		t.Parallel()
-		root, remote, before := pushFixture(t)
-		hookGit(t, root, "push", "origin", "refs/notes/attributed:"+branch)
-		if _, err := Install(root, options); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := hookPush(t, root, 1, "origin", "main"); err == nil {
-			t.Fatal("push succeeded after merge-notes failed")
-		}
-		if got := strings.TrimSpace(hookGit(t, remote, "rev-parse", "refs/heads/main")); got != before {
-			t.Fatalf("remote HEAD advanced to %q, want %q", got, before)
+		if got, want := rev(t, remote, "refs/heads/main"), rev(t, root, "refs/heads/main"); got != want {
+			t.Fatalf("remote main = %q, want %q", got, want)
 		}
 	})
 	t.Run("an empty remote gets no notes branch first", func(t *testing.T) {
@@ -1015,7 +1008,7 @@ func TestPrePushSharesNotesOnABranch(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, want := range []string{"refs/heads/main\n", branch + "\nrefs/heads/main\n"} {
-			if _, err := hookPush(t, root, 0, "empty", "main"); err != nil {
+			if _, err := hookPush(t, root, 2, "empty", "main"); err != nil {
 				t.Fatal(err)
 			}
 			if got := hookGit(t, empty, "for-each-ref", "--format=%(refname)"); got != want {
@@ -1035,10 +1028,10 @@ func TestInstallSwitchesNoteSharing(t *testing.T) {
 		fetch, push string
 	}{
 		{ShareNotesRef, 6, fetchNotesSignature, "refs/notes/attributed:refs/notes/attributed"},
-		{ShareNotesBranch, 4, fetchNotesBranchSignature, "refs/notes/attributed:refs/heads/git-attributed/notes"},
-		{ShareNotesBranch, 0, fetchNotesBranchSignature, "refs/notes/attributed:refs/heads/git-attributed/notes"},
+		{ShareNotesBranch, 4, fetchNotesBranchSignature, " push-notes --notes-branch "},
+		{ShareNotesBranch, 0, fetchNotesBranchSignature, " push-notes --notes-branch "},
 		{ShareNotesRef, 4, fetchNotesSignature, "refs/notes/attributed:refs/notes/attributed"},
-		{ShareNotesBranch, 4, fetchNotesBranchSignature, "refs/notes/attributed:refs/heads/git-attributed/notes"},
+		{ShareNotesBranch, 4, fetchNotesBranchSignature, " push-notes --notes-branch "},
 	} {
 		result, err := Install(root, Options{Agent: "none", Git: true, Notes: step.sharing})
 		if err != nil || len(result.Changed) != step.changed {

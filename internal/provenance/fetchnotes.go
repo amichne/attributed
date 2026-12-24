@@ -113,11 +113,13 @@ func FetchNotes(repo *gitcmd.Repo, options FetchNotesOptions) (FetchNotesResult,
 // fetchEveryNotes fetches and merges the notes from each place the remote
 // keeps them. It returns gitcmd.ErrNoRemoteNotes when none holds any.
 func fetchEveryNotes(repo *gitcmd.Repo, result *FetchNotesResult) error {
+	var missing error
 	found := false
 	for _, source := range gitcmd.EveryRemoteNotes() {
 		result.Source = source
 		err := repo.FetchNotes(result.Remote, source)
 		if errors.Is(err, gitcmd.ErrNoRemoteNotes) {
+			missing = err
 			continue
 		}
 		if err != nil {
@@ -133,10 +135,10 @@ func fetchEveryNotes(repo *gitcmd.Repo, result *FetchNotesResult) error {
 			return err
 		}
 	}
-	if !found {
-		return fmt.Errorf("%w on %s", gitcmd.ErrNoRemoteNotes, result.Remote)
+	if found {
+		return nil
 	}
-	return nil
+	return missing
 }
 
 // fetchNeeded returns why no fetch is needed, or "" after recording the
