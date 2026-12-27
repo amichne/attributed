@@ -10,6 +10,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/amichne/attributed/internal/engine"
 	"github.com/amichne/attributed/internal/gitcmd"
 	"github.com/amichne/attributed/internal/lock"
 	"github.com/amichne/attributed/internal/model"
@@ -138,8 +139,9 @@ func unnotedFirstParents(repo *gitcmd.Repo, tip string) ([]string, error) {
 }
 
 // backfilledNote builds the note for commit from what Find returns for each
-// file it changed against its first parent. complete is false when a file
-// does not resolve or the commit changed no file a note can hold.
+// file it changed against its first parent. A file that attribution does not
+// cover stays out of the note, as in a note a commit hook writes. complete is
+// false when another file does not resolve or no file is left.
 func backfilledNote(repo *gitcmd.Repo, finder *notes.Finder, commit string) (model.Note, bool, error) {
 	parents, err := repo.Parents(commit)
 	if err != nil {
@@ -168,8 +170,14 @@ func backfilledNote(repo *gitcmd.Repo, finder *notes.Finder, commit string) (mod
 			return model.Note{}, false, err
 		}
 		source, found, _, err := finder.Find(commit, change.Path, blob)
-		if err != nil || !found {
+		if err != nil {
 			return model.Note{}, false, err
+		}
+		if !found {
+			if _, text, err := readText(repo, blob); err != nil || text {
+				return model.Note{}, false, err
+			}
+			continue
 		}
 		file, ok := source.Files[change.Path]
 		if !ok || file.Blob != blob {
@@ -197,6 +205,22 @@ func backfilledNote(repo *gitcmd.Repo, finder *notes.Finder, commit string) (mod
 		}
 	}
 	return note, true, nil
+}
+
+// readText returns the content of blob. text is false when attribution does
+// not cover it: a binary file, or one past the engine's size limits.
+func readText(repo *gitcmd.Repo, blob string) (content []byte, text bool, err error) {
+	content, err = repo.ReadBlob(blob)
+	if errors.Is(err, gitcmd.ErrOutputLimit) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	if _, err := engine.SplitLines(content); err != nil {
+		return nil, false, nil
+	}
+	return content, true, nil
 }
 
 func backfillLedgerPath(repo *gitcmd.Repo) string {
