@@ -45,8 +45,8 @@ func TestUnnotedFirstParentsStopsBeforeTheFirstNote(t *testing.T) {
 	git(t, root, "switch", "-q", "main")
 
 	commits, err := unnotedFirstParents(repo, recent)
-	if want := []string{recent}; err != nil || !reflect.DeepEqual(commits, want) {
-		t.Fatalf("unnotedFirstParents() = %v, %v; want only the commit after adoption %v", commits, err, want)
+	if err != nil || len(commits) != 1 || commits[0].commit != recent {
+		t.Fatalf("unnotedFirstParents() = %v, %v; want only the commit after adoption %v", commits, err, recent)
 	}
 }
 

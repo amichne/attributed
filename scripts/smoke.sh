@@ -599,6 +599,45 @@ CLOUD_NOTE="$(git --git-dir="$CLOUD/remote.git" notes --ref=attributed show main
   fail "cloud: the notes ref has no note for the squash commit"
 require "cloud session on the notes ref" "$CLOUD_NOTE" '"session":"cloud"'
 
+step "a pull reads attribution from a commit message when the remote has no notes"
+# The block is a published one, from a squash merge that kept the message of
+# its commit. The clone that pulls it also shares the note it makes.
+STATED="$WORK/stated"
+mkdir -p "$STATED"
+git init -q --bare -b main "$STATED/remote.git" || fail "stated bare remote"
+for name in dev server; do
+  git clone -q --no-local --template= "$STATED/remote.git" "$STATED/$name" 2>/dev/null || fail "stated: clone $name"
+  git -C "$STATED/$name" config user.name "$name"
+  git -C "$STATED/$name" config user.email "$name@example.invalid"
+done
+git -C "$STATED/server" commit -q --allow-empty -m base || fail "stated: base commit"
+git -C "$STATED/server" push -q origin HEAD:main || fail "stated: push base"
+git -C "$STATED/dev" pull -q origin main || fail "stated: pull base"
+git -C "$STATED/dev" branch -q --set-upstream-to=origin/main || fail "stated: upstream"
+(cd "$STATED/dev" && "$BIN" install-hooks --project --agent none >/dev/null) || fail "stated: dev hooks"
+printf 'def add(a, b):\n    return a + b\n\ndef mul(a, b):\n    return a * b\n' >"$STATED/server/math.py"
+git -C "$STATED/server" add math.py
+git -C "$STATED/server" commit -q -F - <<'MESSAGE' || fail "stated: squash commit"
+feat: add mul (#1)
+
+* feat: add mul
+
+Attributed: v1 200 H4sIAAAAAAAC/2WMTQqDMBCF9znFXGBCZsb8IHiLrrqbJAYXFQUV6
+ e2r0K7K4/E23/tOmECrmhMUykuPOn4Hl/XY0KOHOs6L2YEdByRCcQ/qepHek6XQOZGn2X7f
+ m/0T0BUBd9c0qMItJMrNhaDKneQQS0kUOaWYOVNSLUQRPMy6T3Z9AyEPlwL9wJbMB7z/hwa
+ zAAAA
+
+Co-authored-by: dev <dev@example.invalid>
+MESSAGE
+git -C "$STATED/server" push -q origin HEAD:main || fail "stated: forge push"
+STATED_OUT="$(git -C "$STATED/dev" pull -q --ff-only 2>&1)" || fail "stated: dev pull: $STATED_OUT"
+STATED_BLAME="$(cd "$STATED/dev" && "$BIN" blame math.py)" || fail "stated: dev blame"
+require "human line from the message" "$STATED_BLAME" "human:ada"
+require "agent line from the message" "$STATED_BLAME" "ai:claude/claude-opus-5-5"
+STATED_NOTE="$(git --git-dir="$STATED/remote.git" notes --ref=attributed show main 2>/dev/null)" ||
+  fail "stated: the notes ref has no note for the squash commit"
+require "session from the message on the notes ref" "$STATED_NOTE" '"claude::demo"'
+
 step "agents on separate branches push their notes at the same time"
 # Each agent works in its own clone, starts from a different commit of main,
 # and pushes while the others do. No push may fail or lose a note, whether the

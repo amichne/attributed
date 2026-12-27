@@ -96,7 +96,7 @@ func TestAvoidLazyFetchKeepsErrorsOutsidePartialClones(t *testing.T) {
 	}
 }
 
-func TestNotesStartAndFirstParentTimes(t *testing.T) {
+func TestNotesStartAndFirstParentTexts(t *testing.T) {
 	t.Parallel()
 	root := initRepository(t)
 	repo, err := Discover(root)
@@ -119,13 +119,15 @@ func TestNotesStartAndFirstParentTimes(t *testing.T) {
 		t.Fatalf("NotesStart() = %s, %t, %v; want a time after %s", start, found, err, before)
 	}
 
-	times, err := repo.FirstParentTimes(second, 10)
-	if err != nil || len(times) != 2 || times[0].Commit != second || times[1].Commit != first ||
-		!times[1].Time.Equal(month) {
-		t.Fatalf("FirstParentTimes() = %+v, %v", times, err)
+	empty := strings.TrimSpace(runGit(t, root, "commit-tree", "-p", second, "-m", "", second+"^{tree}"))
+	texts, err := repo.FirstParentTexts(empty, 10)
+	if err != nil || len(texts) != 3 || texts[0].Commit != empty || strings.TrimSpace(texts[0].Message) != "" ||
+		texts[1].Commit != second || texts[1].Message != "second\n" ||
+		texts[2].Commit != first || !texts[2].Time.Equal(month) {
+		t.Fatalf("FirstParentTexts() = %+v, %v", texts, err)
 	}
-	if times, err := repo.FirstParentTimes(second, 1); err != nil || len(times) != 1 {
-		t.Fatalf("FirstParentTimes() with limit 1 = %+v, %v", times, err)
+	if texts, err := repo.FirstParentTexts(second, 1); err != nil || len(texts) != 1 {
+		t.Fatalf("FirstParentTexts() with limit 1 = %+v, %v", texts, err)
 	}
 }
 

@@ -105,39 +105,41 @@ func (repo *Repo) NotesStart() (start time.Time, found bool, err error) {
 	return start, found, nil
 }
 
-// CommitTime is one commit and its committer time.
-type CommitTime struct {
-	Commit string
-	Time   time.Time
+// CommitText is one commit with its committer time and message.
+type CommitText struct {
+	Commit  string
+	Time    time.Time
+	Message string
 }
 
-// FirstParentTimes returns up to limit commits on the first-parent history
-// of start, newest first, with their committer times. It reads commits only,
-// never trees, so it costs no download in a partial clone.
-func (repo *Repo) FirstParentTimes(start string, limit int) ([]CommitTime, error) {
+// FirstParentTexts returns up to limit commits on the first-parent history
+// of start, newest first, with their committer times and messages. It reads
+// commits only, never trees, so it costs no download in a partial clone.
+func (repo *Repo) FirstParentTexts(start string, limit int) ([]CommitText, error) {
 	if !model.ValidObjectID(start) {
 		return nil, errors.New("invalid start commit object ID")
 	}
 	if limit <= 0 {
 		return nil, nil
 	}
-	out, err := repo.run("read first-parent commit times", nil,
-		"rev-list", "--first-parent", "--max-count="+strconv.Itoa(limit),
-		"--format=%H %ct", "--no-commit-header", start)
+	out, err := repo.run("read first-parent commits", nil,
+		"log", "--first-parent", "--max-count="+strconv.Itoa(limit),
+		"--no-notes", "--no-show-signature", "--no-patch", "-z",
+		"--format=%H%x00%ct%x00%B", start, "--")
 	if err != nil {
 		return nil, err
 	}
-	var commits []CommitTime
-	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-		if line == "" {
-			continue
+	fields := strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00")
+	if len(fields)%3 != 0 {
+		return nil, errors.New("git returned malformed first-parent commits")
+	}
+	var commits []CommitText
+	for ; len(fields) > 0; fields = fields[3:] {
+		seconds, err := strconv.ParseInt(fields[1], 10, 64)
+		if err != nil || !model.ValidObjectID(fields[0]) {
+			return nil, errors.New("git returned an invalid first-parent commit")
 		}
-		commit, seconds, ok := strings.Cut(line, " ")
-		value, parseErr := strconv.ParseInt(seconds, 10, 64)
-		if !ok || parseErr != nil || !model.ValidObjectID(commit) {
-			return nil, errors.New("git returned an invalid first-parent commit time")
-		}
-		commits = append(commits, CommitTime{Commit: commit, Time: time.Unix(value, 0)})
+		commits = append(commits, CommitText{Commit: fields[0], Time: time.Unix(seconds, 0), Message: fields[2]})
 	}
 	return commits, nil
 }

@@ -64,9 +64,10 @@ type fetchAttempt struct {
 //
 // When the upstream commit still has no note after the merge, as for a
 // commit GitHub created, where no hooks run, IfMissing backfills the notes
-// that the pull request's notes resolve and pushes them, so later clones
-// fetch them instead of fetching again. A failed push only warns: the next
-// pre-push hook pushes them.
+// that the pull request's notes or the commit messages resolve and pushes
+// them, so later clones fetch them instead of fetching again. Messages need
+// no notes on the remote. A failed push only warns: the next pre-push hook
+// pushes them.
 func FetchNotes(repo *gitcmd.Repo, options FetchNotesOptions) (FetchNotesResult, error) {
 	upstreamRemote, upstream, tracked, err := repo.Upstream()
 	if err != nil {
@@ -90,12 +91,16 @@ func FetchNotes(repo *gitcmd.Repo, options FetchNotesOptions) (FetchNotesResult,
 			return result, err
 		}
 	}
-	if err := fetchEveryNotes(repo, &result); err != nil || !options.IfMissing {
-		return result, err
+	fetched := fetchEveryNotes(repo, &result)
+	if !options.IfMissing || fetched != nil && !errors.Is(fetched, gitcmd.ErrNoRemoteNotes) {
+		return result, fetched
 	}
 	result.Backfill, err = BackfillNotes(repo, upstream)
-	if err != nil || len(result.Backfill.Commits) == 0 {
+	if err != nil {
 		return result, err
+	}
+	if len(result.Backfill.Commits) == 0 {
+		return result, fetched
 	}
 	target := gitcmd.NotesOnRef
 	if options.OnBranch {

@@ -52,6 +52,22 @@ func (finder *Finder) findByReconstruction(start, path, blob string) (model.Note
 	if cached, ok := finder.reconstructed[key]; ok {
 		return cached, true, warnings, nil
 	}
+	note, found, sourceWarnings, err := finder.reconstruct(start, path, blob, func(blob string) (model.Note, bool, []string, error) {
+		return finder.findContent(start, path, blob)
+	})
+	if err == nil && found {
+		finder.reconstructed[key] = note
+	}
+	return note, found, append(warnings, sourceWarnings...), err
+}
+
+// reconstruct runs the search that findByReconstruction describes. find
+// returns the note that records path at the pull request's own content.
+func (finder *Finder) reconstruct(
+	start, path, blob string,
+	find func(blob string) (model.Note, bool, []string, error),
+) (model.Note, bool, []string, error) {
+	var warnings []string
 	if finder.canMerge == nil {
 		canMerge := finder.repo.CanMergeBlobs()
 		finder.canMerge = &canMerge
@@ -92,7 +108,7 @@ func (finder *Finder) findByReconstruction(start, path, blob string) (model.Note
 			if sourceBlob == blob {
 				continue
 			}
-			source, found, sourceWarnings, err := finder.findContent(start, path, sourceBlob)
+			source, found, sourceWarnings, err := find(sourceBlob)
 			warnings = append(warnings, sourceWarnings...)
 			if err != nil {
 				return model.Note{}, false, warnings, err
@@ -104,7 +120,6 @@ func (finder *Finder) findByReconstruction(start, path, blob string) (model.Note
 			if err != nil {
 				return model.Note{}, false, append(warnings, fmt.Sprintf("skipped reconstructing %s: %v", path, err)), nil
 			}
-			finder.reconstructed[key] = note
 			return note, true, warnings, nil
 		}
 	}

@@ -1,6 +1,7 @@
 package provenance
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +16,7 @@ import (
 	"github.com/amichne/attributed/internal/lock"
 	"github.com/amichne/attributed/internal/model"
 	"github.com/amichne/attributed/internal/notes"
+	"github.com/amichne/attributed/internal/trailer"
 )
 
 const (
@@ -41,10 +43,11 @@ type backfillLedger map[string]string
 // BackfillNotes writes notes for the commits a forge created without
 // running hooks, such as squash, rebase, and merge commits on GitHub. It
 // walks the first-parent history of tip back to the first noted commit and
-// writes a note for each commit whose changed files all resolve from the
-// notes already here: by their exact content or by reconstructing the pull
-// request's content. A commit with a file that does not resolve, such as a
-// direct push without attribution, gets no note.
+// writes a note for each commit whose changed files all resolve: by their
+// exact content or by reconstructing the pull request's content, from the
+// notes already here or else from the attribution blocks in the commit's own
+// message. A commit with a file that does not resolve, such as a direct push
+// without attribution, gets no note.
 //
 // The note holds what blame and the next commit would find anyway, so it
 // adds no new claim. Writing it lets tools that read notes directly see the
@@ -70,8 +73,9 @@ func BackfillNotes(repo *gitcmd.Repo, tip string) (result BackfillResult, err er
 		return result, err
 	}
 	finder := notes.NewFinder(repo)
-	for _, commit := range commits {
-		note, complete, err := backfilledNote(repo, finder, commit)
+	for _, unnoted := range commits {
+		commit := unnoted.commit
+		note, complete, err := backfilledNote(repo, finder, commit, unnoted.stated)
 		if errors.Is(err, gitcmd.ErrObjectNotLocal) {
 			continue
 		}
@@ -103,46 +107,78 @@ func BackfillNotes(repo *gitcmd.Repo, tip string) (result BackfillResult, err er
 	return result, saveBackfillLedger(repo, ledger)
 }
 
+// unnotedCommit is a commit without a note and what its message states.
+type unnotedCommit struct {
+	commit string
+	stated *notes.Stated
+}
+
 // unnotedFirstParents returns the commits from tip back to the first noted
 // one, oldest first, so each backfilled note is visible to the next.
 //
-// The walk also stops at commits made before the first attribution note,
-// less adoptionSlack: a forge can only have merged noted work after notes
-// existed. Without that stop, the first pull after a team adopts Attributed
-// would try to resolve maxBackfillCommits commits from before adoption,
-// none of which can resolve.
-func unnotedFirstParents(repo *gitcmd.Repo, tip string) ([]string, error) {
+// It leaves out the oldest of them as long as nothing can resolve them. A
+// forge can only have merged noted work after notes existed, so a commit made
+// before the first attribution note, less adoptionSlack, resolves only from
+// its own message or after a commit that did. Without that rule, the first
+// pull after a team adopts Attributed would try to resolve maxBackfillCommits
+// commits from before adoption.
+func unnotedFirstParents(repo *gitcmd.Repo, tip string) ([]unnotedCommit, error) {
 	adopted, found, err := repo.NotesStart()
-	if err != nil || !found {
+	if err != nil {
 		return nil, err
 	}
-	history, err := repo.FirstParentTimes(tip, maxBackfillCommits)
+	history, err := repo.FirstParentTexts(tip, maxBackfillCommits)
 	if err != nil {
 		return nil, err
 	}
 	earliest := adopted.Add(-adoptionSlack)
-	var commits []string
-	for _, entry := range history {
-		if entry.Time.Before(earliest) {
-			break
+	stated := make([]*notes.Stated, len(history))
+	resolvable := 0
+	for index, entry := range history {
+		var stating bool
+		stated[index], stating = statedBy(entry.Message)
+		if stating || found && !entry.Time.Before(earliest) {
+			resolvable = index + 1
 		}
+	}
+	var commits []unnotedCommit
+	for index, entry := range history[:resolvable] {
 		if _, noted, err := repo.ReadNote(entry.Commit); err != nil || noted {
 			if err != nil {
 				return nil, err
 			}
 			break
 		}
-		commits = append(commits, entry.Commit)
+		commits = append(commits, unnotedCommit{commit: entry.Commit, stated: stated[index]})
 	}
 	slices.Reverse(commits)
 	return commits, nil
+}
+
+// statedBy reads the attribution blocks in a commit message. stating is false
+// when it has none.
+func statedBy(message string) (stated *notes.Stated, stating bool) {
+	stated = &notes.Stated{}
+	blocks := trailer.Blocks(message)
+	for _, block := range blocks {
+		stated.Add(block.Note)
+		for _, path := range block.Omitted {
+			stated.AddPath(path)
+		}
+	}
+	return stated, len(blocks) > 0
 }
 
 // backfilledNote builds the note for commit from what Find returns for each
 // file it changed against its first parent. A file that attribution does not
 // cover stays out of the note, as in a note a commit hook writes. complete is
 // false when another file does not resolve or no file is left.
-func backfilledNote(repo *gitcmd.Repo, finder *notes.Finder, commit string) (model.Note, bool, error) {
+func backfilledNote(
+	repo *gitcmd.Repo,
+	finder *notes.Finder,
+	commit string,
+	stated *notes.Stated,
+) (model.Note, bool, error) {
 	parents, err := repo.Parents(commit)
 	if err != nil {
 		return model.Note{}, false, err
@@ -174,10 +210,19 @@ func backfilledNote(repo *gitcmd.Repo, finder *notes.Finder, commit string) (mod
 			return model.Note{}, false, err
 		}
 		if !found {
-			if _, text, err := readText(repo, blob); err != nil || text {
+			content, text, err := readText(repo, blob)
+			if err != nil {
 				return model.Note{}, false, err
 			}
-			continue
+			if !text {
+				continue
+			}
+			source, found, err = statedNote(repo, finder, statedFile{
+				commit: commit, parent: parent, change: change, blob: blob, content: content,
+			}, stated)
+			if err != nil || !found {
+				return model.Note{}, false, err
+			}
 		}
 		file, ok := source.Files[change.Path]
 		if !ok || file.Blob != blob {
@@ -205,6 +250,103 @@ func backfilledNote(repo *gitcmd.Repo, finder *notes.Finder, commit string) (mod
 		}
 	}
 	return note, true, nil
+}
+
+// statedFile is one text file that a commit changed.
+type statedFile struct {
+	commit, parent string
+	change         gitcmd.Change
+	blob           string
+	content        []byte
+}
+
+// statedNote attributes file from the message of its commit. The message
+// speaks only for the lines the commit changed. Every other line keeps the
+// attribution of the first parent, whatever the message states, because
+// anyone whose commit is merged can write one.
+//
+// A message that names the file at content that cannot be recovered, as after
+// a resolved conflict, still gives a note: the changed lines are untracked.
+// found is false when the message does not name the file.
+func statedNote(
+	repo *gitcmd.Repo,
+	finder *notes.Finder,
+	file statedFile,
+	stated *notes.Stated,
+) (note model.Note, found bool, err error) {
+	source, found, _, err := finder.FindStated(file.commit, file.change.Path, file.blob, stated)
+	if err != nil || !found && !stated.Names(file.change.Path) {
+		return model.Note{}, false, err
+	}
+	sessions := map[string]model.NoteSession{}
+	var layers []engine.Snapshot
+	if found {
+		// Ranges that do not fit the content are false, like no ranges.
+		if layer, err := engine.NewSnapshot(file.content, source.Files[file.change.Path].Ranges); err == nil {
+			layers = append(layers, layer)
+			maps.Copy(sessions, source.Sessions)
+		}
+	}
+	inherited, err := inheritedLayer(repo, finder, file, sessions)
+	if err != nil {
+		return model.Note{}, false, err
+	}
+	// The later layer wins, so the parent decides about unchanged lines.
+	projected, err := engine.ProjectLayered(append(layers, inherited), file.content,
+		model.Attribution{Author: model.AuthorUntracked})
+	if err != nil {
+		return model.Note{}, false, err
+	}
+	ranges, err := projected.Ranges()
+	if err != nil {
+		return model.Note{}, false, err
+	}
+	return model.Note{
+		Version:  model.NoteVersion,
+		Files:    map[string]model.NoteFile{file.change.Path: {Blob: file.blob, Ranges: ranges}},
+		Sessions: sessions,
+	}, true, nil
+}
+
+// inheritedLayer returns the first parent's version of file, untracked where
+// nothing attributes it, and adds the sessions it names to sessions.
+func inheritedLayer(
+	repo *gitcmd.Repo,
+	finder *notes.Finder,
+	file statedFile,
+	sessions map[string]model.NoteSession,
+) (engine.Snapshot, error) {
+	path := cmp.Or(file.change.OldPath, file.change.Path)
+	if file.parent == "" {
+		return engine.Snapshot{}, nil
+	}
+	blob, exists, err := repo.BlobID(file.parent, path)
+	if err != nil || !exists {
+		return engine.Snapshot{}, err
+	}
+	content, text, err := readText(repo, blob)
+	if err != nil || !text {
+		return engine.Snapshot{}, err
+	}
+	note, found, _, err := finder.Find(file.parent, path, blob)
+	if err != nil {
+		return engine.Snapshot{}, err
+	}
+	if found {
+		if layer, err := engine.NewSnapshot(content, note.Files[path].Ranges); err == nil {
+			for key, session := range note.Sessions {
+				if _, stated := sessions[key]; !stated {
+					sessions[key] = session
+				}
+			}
+			return layer, nil
+		}
+	}
+	ranges, err := engine.UniformRanges(content, model.Attribution{Author: model.AuthorUntracked})
+	if err != nil {
+		return engine.Snapshot{}, err
+	}
+	return engine.NewSnapshot(content, ranges)
 }
 
 // readText returns the content of blob. text is false when attribution does

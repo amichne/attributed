@@ -24,8 +24,9 @@ const fetchNotesUsage = "Usage: git-attributed fetch-notes [--remote NAME] [--if
 	"notes before the next commit builds on them.\n\n" +
 	"When the upstream commit still has no note, as for a squash, rebase, or\n" +
 	"merge commit GitHub made, which runs no hooks, --if-missing writes the\n" +
-	"notes that the pull request's notes resolve exactly and pushes them to\n" +
-	"the remote. A commit with a file that does not resolve gets no note.\n" +
+	"notes that the pull request's notes, or attribution in the commit\n" +
+	"message, resolve and pushes them to the remote. A commit with a file\n" +
+	"that does not resolve gets no note.\n" +
 	"--notes-branch pushes them to the git-attributed/notes branch."
 
 func runFetchNotes(env *Env, command *command, args []string) (int, error) {
@@ -94,7 +95,7 @@ func runFetchNotes(env *Env, command *command, args []string) (int, error) {
 		if result.Pushed {
 			pushed = "pushed them to " + result.Remote
 		}
-		fmt.Fprintf(env.Stdout, "git-attributed: wrote attribution notes for %d merged commits from their pull request notes and %s\n",
+		fmt.Fprintf(env.Stdout, "git-attributed: wrote attribution notes for %d merged commits from their pull request notes or messages and %s\n",
 			backfilled, pushed)
 	}
 	return ExitSuccess, nil
