@@ -112,20 +112,14 @@ func decodeNoteSessions(
 
 // Encode returns canonical JSON with a trailing newline.
 func Encode(note model.Note) ([]byte, error) {
-	if note.Version != model.NoteVersion {
-		return nil, fmt.Errorf("unsupported note version %d", note.Version)
+	if err := Validate(note); err != nil {
+		return nil, err
 	}
 	if note.Files == nil {
 		note.Files = map[string]model.NoteFile{}
 	}
 	if note.Sessions == nil {
 		note.Sessions = map[string]model.NoteSession{}
-	}
-	if len(note.Files) > MaxFiles {
-		return nil, fmt.Errorf("note has more than %d files", MaxFiles)
-	}
-	if err := validateNote(note); err != nil {
-		return nil, err
 	}
 	data, err := json.Marshal(note)
 	if err != nil {
@@ -281,6 +275,17 @@ func CheckFileCount(data []byte, limit int) error {
 		return fmt.Errorf("decode note end: %w", err)
 	}
 	return nil
+}
+
+// Validate reports why note cannot be stored as a current-version note.
+func Validate(note model.Note) error {
+	if note.Version != model.NoteVersion {
+		return fmt.Errorf("unsupported note version %d", note.Version)
+	}
+	if len(note.Files) > MaxFiles {
+		return fmt.Errorf("note has more than %d files", MaxFiles)
+	}
+	return validateNote(note)
 }
 
 func validateNote(note model.Note) error {
