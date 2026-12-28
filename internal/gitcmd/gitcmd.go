@@ -393,6 +393,7 @@ func (repo *Repo) Changes(commit, parent string) ([]Change, error) {
 		"-M",
 		"--no-ext-diff",
 		"--no-textconv",
+		"--ignore-submodules=all",
 	}
 	if parent == "" {
 		args = append(args, "--root", commit)
@@ -861,6 +862,9 @@ func (repo *Repo) NoteCommits(ref string) ([]string, error) {
 	return commits, nil
 }
 
+// ErrNotBlob reports a tree entry that is a submodule or a directory.
+var ErrNotBlob = errors.New("git returned non-blob tree entry")
+
 // BlobID returns the blob object for path at revision.
 func (repo *Repo) BlobID(revision, path string) (string, bool, error) {
 	if !model.ValidObjectID(revision) {
@@ -887,7 +891,7 @@ func (repo *Repo) BlobID(revision, path string) (string, bool, error) {
 	}
 	fields := strings.Fields(meta)
 	if len(fields) != 3 || fields[1] != "blob" || !model.ValidObjectID(fields[2]) {
-		return "", false, errors.New("git returned non-blob tree entry")
+		return "", false, ErrNotBlob
 	}
 	return fields[2], true, nil
 }

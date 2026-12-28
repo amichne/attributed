@@ -166,6 +166,10 @@ func backfilledNote(repo *gitcmd.Repo, finder *notes.Finder, commit string) (mod
 			continue
 		}
 		blob, exists, err := repo.BlobID(commit, change.Path)
+		if errors.Is(err, gitcmd.ErrNotBlob) {
+			// A submodule replaced the file.
+			continue
+		}
 		if err != nil || !exists {
 			return model.Note{}, false, err
 		}

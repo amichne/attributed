@@ -332,7 +332,7 @@ func reprojectNotes(
 		}
 		sort.Strings(paths)
 		for _, path := range paths {
-			blob, exists, err := repo.BlobID(commit, path)
+			blob, exists, err := fileBlob(repo, commit, path)
 			if err != nil {
 				return RewriteResult{}, fmt.Errorf("read rewritten blob %s:%s: %w", commit, path, err)
 			}
@@ -819,7 +819,7 @@ func rewrittenPath(
 			return oldPath, true, nil
 		}
 	}
-	targetBlob, exists, err := repo.BlobID(commit, oldPath)
+	targetBlob, exists, err := fileBlob(repo, commit, oldPath)
 	if err != nil {
 		return "", false, err
 	}
