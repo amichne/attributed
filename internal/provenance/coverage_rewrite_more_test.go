@@ -24,7 +24,7 @@ func TestCoverageApplyRewriteMoreBranches(t *testing.T) {
 	t.Run("invalid source note", coverageApplyInvalidSourceNote)
 	t.Run("source blob budget", coverageApplySourceBlobBudget)
 	t.Run("source snapshot", coverageApplySourceSnapshotError)
-	t.Run("rewritten directory", coverageApplyRewrittenDirectoryError)
+	t.Run("rewritten directory", coverageApplyRewrittenDirectory)
 	t.Run("deleted path", coverageApplyDeletedPath)
 	t.Run("rewritten content", coverageApplyRewrittenContentError)
 	t.Run("rewritten size budget", coverageApplyRewrittenSizeBudget)
@@ -1584,7 +1584,7 @@ func coverageApplySourceSnapshotError(t *testing.T) {
 	assertCoverageError(t, err, "decode source snapshot")
 }
 
-func coverageApplyRewrittenDirectoryError(t *testing.T) {
+func coverageApplyRewrittenDirectory(t *testing.T) {
 	root := testRepo(t)
 	write(t, root, "dir", "file\n")
 	old := commit(t, root, "old")
@@ -1601,8 +1601,9 @@ func coverageApplyRewrittenDirectoryError(t *testing.T) {
 	if err := repo.WriteNote(old, encodeCoverageNote(t, makeCoverageNoteForPath(blob, "dir"))); err != nil {
 		t.Fatal(err)
 	}
-	_, err = applyRewriteMapping(repo, coverageMapping(t, old, target))
-	assertCoverageError(t, err, "map rewritten path")
+	if _, err := applyRewriteMapping(repo, coverageMapping(t, old, target)); err != nil {
+		t.Fatalf("applyRewriteMapping() = %v; want a directory to count as a deleted file", err)
+	}
 }
 
 func coverageApplyDeletedPath(t *testing.T) {

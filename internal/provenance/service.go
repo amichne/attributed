@@ -735,6 +735,10 @@ func Annotate(repo *gitcmd.Repo) (AnnotateResult, error) {
 				committed = engine.Snapshot{}
 			} else {
 				blob, exists, err := repo.BlobID(head, path)
+				if errors.Is(err, gitcmd.ErrNotBlob) {
+					// A submodule replaced the file.
+					continue
+				}
 				if err != nil {
 					return AnnotateResult{}, err
 				}
@@ -1182,7 +1186,7 @@ func mergedParentLayers(
 	var layers []engine.Snapshot
 	var warnings []string
 	for _, parent := range merged {
-		blob, exists, err := repo.BlobID(parent, path)
+		blob, exists, err := fileBlob(repo, parent, path)
 		if err != nil {
 			return nil, warnings, err
 		}
@@ -1215,6 +1219,16 @@ func mergedParentLayers(
 	return layers, warnings, nil
 }
 
+// fileBlob returns the blob of the file at path in revision. A submodule or
+// a directory at that path has no lines, so it counts as no file.
+func fileBlob(repo *gitcmd.Repo, revision, path string) (string, bool, error) {
+	blob, exists, err := repo.BlobID(revision, path)
+	if errors.Is(err, gitcmd.ErrNotBlob) {
+		return "", false, nil
+	}
+	return blob, exists, err
+}
+
 // initialSnapshotWith is initialSnapshot with a Finder shared across the
 // paths of one annotation.
 func initialSnapshotWith(
@@ -1234,7 +1248,7 @@ func initialSnapshotWith(
 	if parent == "" {
 		return engine.Snapshot{}, nil, nil
 	}
-	blob, exists, err := repo.BlobID(parent, path)
+	blob, exists, err := fileBlob(repo, parent, path)
 	if err != nil {
 		return engine.Snapshot{}, nil, err
 	}
