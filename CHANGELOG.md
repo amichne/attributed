@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.11.0](https://github.com/amichne/attributed/compare/v0.10.1...v0.11.0) (2026-12-28)
+
+
+### Features
+
+* delete the notes branch once its notes are on the notes ref ([#79](https://github.com/amichne/attributed/issues/79)) ([ab8d8b1](https://github.com/amichne/attributed/commit/ab8d8b182471b6cc8e67ed7ed02f249893e3ed18))
+
+
+### Bug Fixes
+
+* backfill a merged commit that also changes a binary file ([#76](https://github.com/amichne/attributed/issues/76)) ([b1b2062](https://github.com/amichne/attributed/commit/b1b2062a0870f562bbfed91a7b9609d6be3e2b71))
+* keep attribution when a commit changes a submodule ([#78](https://github.com/amichne/attributed/issues/78)) ([8654d78](https://github.com/amichne/attributed/commit/8654d7837a3c9287ee0ce0e2d93a3b0bbb9e352d))
+
 ## [0.10.1](https://github.com/amichne/attributed/compare/v0.10.0...v0.10.1) (2026-12-24)
 
 
