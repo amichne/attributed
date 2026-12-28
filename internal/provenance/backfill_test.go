@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/amichne/attributed/internal/gitcmd"
+	"github.com/amichne/attributed/internal/model"
+	"github.com/amichne/attributed/internal/notes"
 )
 
 // Commits made before the first attribution note cannot be forge merges of
@@ -94,6 +96,58 @@ func TestBackfillNotesDownloadsNothingInATreelessClone(t *testing.T) {
 	if after := countObjects(t, clone); after != before {
 		t.Fatalf("objects after the backfill = %d, want %d", after, before)
 	}
+}
+
+// A squash commit may also carry an image or another file that attribution
+// does not cover. Such a file gets no entry in any note, so it must not keep
+// the text files next to it from their note.
+func TestBackfillNotesLeavesOutFilesAttributionCannotCover(t *testing.T) {
+	t.Parallel()
+	author := testRepo(t)
+	write(t, author, "file.txt", "base\n")
+	base := commit(t, author, "base")
+	git(t, author, "notes", "--ref="+attributionNotesRef, "add", "-m", "base note", base)
+	remote := filepath.Join(t.TempDir(), "remote.git")
+	git(t, author, "init", "-q", "--bare", "-b", "main", remote)
+	git(t, author, "remote", "add", "origin", remote)
+	_, file := squashMergedFeature(t, author)
+	write(t, author, "logo.png", "\x89PNG\x00\x01")
+	git(t, author, "add", "-A")
+	git(t, author, "commit", "-q", "--amend", "--no-edit")
+	squash := strings.TrimSpace(git(t, author, "rev-parse", "HEAD"))
+	repo, err := gitcmd.Discover(author)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	result, err := BackfillNotes(repo, squash)
+	if err != nil || !reflect.DeepEqual(result.Commits, []string{squash}) {
+		t.Fatalf("BackfillNotes() = %+v, %v; want a note on the squash commit", result, err)
+	}
+	if got := backfilledFiles(t, repo, squash); !reflect.DeepEqual(got, map[string]model.NoteFile{"file.txt": file}) {
+		t.Fatalf("squash commit note files = %+v, want only the text file", got)
+	}
+
+	// A text file that nothing explains still keeps the commit without a note.
+	write(t, author, "logo.png", "\x89PNG\x00\x02")
+	write(t, author, "unknown.txt", "unknown\n")
+	unknown := commit(t, author, "without attribution")
+	if result, err := BackfillNotes(repo, unknown); err != nil || len(result.Commits) != 0 {
+		t.Fatalf("BackfillNotes() = %+v, %v; want no note", result, err)
+	}
+}
+
+func backfilledFiles(t *testing.T, repo *gitcmd.Repo, commit string) map[string]model.NoteFile {
+	t.Helper()
+	data, found, err := repo.ReadNote(commit)
+	if err != nil || !found {
+		t.Fatalf("note on %s = %t, %v", commit, found, err)
+	}
+	note, err := notes.Decode(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return note.Files
 }
 
 func commitAtTime(t *testing.T, root, message string, when time.Time) string {
