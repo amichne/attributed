@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"os"
 	"strings"
+
+	"github.com/amichne/attributed/internal/model"
 )
 
 // networkVariables are the Git variables that choose how Git reaches a
@@ -132,16 +134,49 @@ func (repo *Repo) FetchNotes(remote string, source RemoteNotes) error {
 // PushNotes pushes the local notes to target on remote without forcing, the way
 // the pre-push hook does, and without running hooks. Remote notes that moved
 // since the last fetch reject the push with ErrNotesMoved; fetching and merging
-// them first lets it pass.
-func (repo *Repo) PushNotes(remote string, target RemoteNotes) error {
+// them first lets it pass. It returns the notes commit it pushed, which stays
+// the same when another command moves the local notes during the push.
+func (repo *Repo) PushNotes(remote string, target RemoteNotes) (string, error) {
+	pushed, found, err := repo.RefValue(attributedNotesRef)
+	if err != nil {
+		return "", err
+	}
+	if !found {
+		return "", errors.New("no local attribution notes to push")
+	}
+	output, err := repo.pushNotesRef(remote, pushed+":"+target.Ref())
+	if err == nil {
+		return pushed, nil
+	}
+	for _, moved := range movedMessages {
+		if strings.Contains(output, moved) {
+			return "", fmt.Errorf("push attribution notes to %s: %w", shownRemote(remote), ErrNotesMoved)
+		}
+	}
+	return "", err
+}
+
+// DeleteNotesBranch deletes NotesOnBranch on remote while it still points to
+// tip. A branch that moved or is gone returns an error and stays as it is.
+func (repo *Repo) DeleteNotesBranch(remote, tip string) error {
+	if !model.ValidObjectID(tip) {
+		return errors.New("invalid notes branch object ID")
+	}
+	branch := NotesOnBranch.Ref()
+	_, err := repo.pushNotesRef(remote, ":"+branch, "--force-with-lease="+branch+":"+tip)
+	return err
+}
+
+// pushNotesRef pushes one refspec without running hooks. When Git fails, it
+// also returns what Git wrote, for the caller to classify.
+func (repo *Repo) pushNotesRef(remote, refspec string, options ...string) (string, error) {
 	if remote == "" || strings.HasPrefix(remote, "-") || strings.ContainsAny(remote, "\x00\n\r") {
-		return fmt.Errorf("invalid remote %q", shownRemote(remote))
+		return "", fmt.Errorf("invalid remote %q", shownRemote(remote))
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), networkTimeout)
 	defer cancel()
-	command := repo.command(ctx,
-		"push", "--quiet", "--no-verify", "--",
-		remote, attributedNotesRef+":"+target.Ref())
+	args := append([]string{"push", "--quiet", "--no-verify"}, options...)
+	command := repo.command(ctx, append(args, "--", remote, refspec)...)
 	command.Env = append(networkEnvironment(),
 		"GIT_TERMINAL_PROMPT=0",
 		"GIT_ATTRIBUTED_NESTED=1",
@@ -151,22 +186,17 @@ func (repo *Repo) PushNotes(remote string, target RemoteNotes) error {
 	command.Stderr = &stderr
 	err := command.Run()
 	if ctx.Err() != nil {
-		return fmt.Errorf("push attribution notes to %s timed out: %w", shownRemote(remote), ctx.Err())
+		return "", fmt.Errorf("push attribution notes to %s timed out: %w", shownRemote(remote), ctx.Err())
 	}
-	if err != nil {
-		output := strings.TrimSpace(stderr.String())
-		for _, moved := range movedMessages {
-			if strings.Contains(output, moved) {
-				return fmt.Errorf("push attribution notes to %s: %w", shownRemote(remote), ErrNotesMoved)
-			}
-		}
-		message, _, _ := strings.Cut(output, "\n")
-		if message == "" {
-			message = err.Error()
-		}
-		return errors.New("push attribution notes to " + shownRemote(remote) + ": " + hideRemote(message, remote))
+	if err == nil {
+		return "", nil
 	}
-	return nil
+	output := strings.TrimSpace(stderr.String())
+	message, _, _ := strings.Cut(output, "\n")
+	if message == "" {
+		message = err.Error()
+	}
+	return output, errors.New("push attribution notes to " + shownRemote(remote) + ": " + hideRemote(message, remote))
 }
 
 // shownRemote returns a remote for a message. The pre-push hook passes the push

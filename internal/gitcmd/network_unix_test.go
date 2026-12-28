@@ -47,7 +47,7 @@ func TestNetworkCommandsStopAtTimeoutWhenTransportOutlivesGit(t *testing.T) {
 	shortNetworkTimeout(t)
 	for name, run := range map[string]func(*Repo) error{
 		"fetch": func(repo *Repo) error { return repo.FetchNotes("origin", NotesOnRef) },
-		"push":  func(repo *Repo) error { return repo.PushNotes("origin", NotesOnRef) },
+		"push":  func(repo *Repo) error { _, err := repo.PushNotes("origin", NotesOnRef); return err },
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, repo := networkRepo(t, "sleep 30\n")
