@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/amichne/attributed/internal/gitcmd"
@@ -19,6 +20,9 @@ const (
 	fetchRetryAfter  = time.Minute
 	fetchMaxAttempts = 3
 	fetchAttemptFile = "notes-fetch.json"
+	// retireAttemptFile bounds the fetches for one tip of the notes branch
+	// in the same way.
+	retireAttemptFile = "notes-branch-fetch.json"
 )
 
 // ErrNoUpstream reports a fetch without a remote on a branch that tracks
@@ -48,6 +52,9 @@ type FetchNotesResult struct {
 	Merge    NotesMergeResult
 	Backfill BackfillResult
 	Pushed   bool
+	// branchTip is the commit of gitcmd.NotesOnBranch that was merged, or
+	// empty when the remote has no such branch.
+	branchTip string
 }
 
 type fetchAttempt struct {
@@ -67,6 +74,10 @@ type fetchAttempt struct {
 // that the pull request's notes resolve and pushes them, so later clones
 // fetch them instead of fetching again. A failed push only warns: the next
 // pre-push hook pushes them.
+//
+// IfMissing also fetches when the user's own fetch brought a new tip of the
+// notes branch, and then moves those notes to the notes ref; see
+// retireNotesBranch.
 func FetchNotes(repo *gitcmd.Repo, options FetchNotesOptions) (FetchNotesResult, error) {
 	upstreamRemote, upstream, tracked, err := repo.Upstream()
 	if err != nil {
@@ -83,31 +94,95 @@ func FetchNotes(repo *gitcmd.Repo, options FetchNotesOptions) (FetchNotesResult,
 		}
 		result.Remote = upstreamRemote
 	}
+	seenTip := ""
 	if options.IfMissing {
 		reason, err := fetchNeeded(repo, upstream, tracked, options.Now)
-		if err != nil || reason != "" {
-			result.Skipped = reason
+		if err != nil {
 			return result, err
+		}
+		if tracked && !options.OnBranch {
+			if seenTip, err = newBranchTip(repo, result.Remote, options.Now); err != nil {
+				return result, err
+			}
+		}
+		if reason != "" && seenTip == "" {
+			result.Skipped = reason
+			return result, nil
+		}
+		// Only a pulled upstream commit without a note gets a backfill.
+		if reason != "" {
+			upstream = ""
 		}
 	}
 	if err := fetchEveryNotes(repo, &result); err != nil || !options.IfMissing {
 		return result, err
 	}
-	result.Backfill, err = BackfillNotes(repo, upstream)
-	if err != nil || len(result.Backfill.Commits) == 0 {
-		return result, err
+	if seenTip != "" && result.branchTip == "" {
+		// Another clone deleted the branch, and the tracking ref is stale.
+		attempt := fetchAttempt{Commit: seenTip, Attempts: fetchMaxAttempts, Last: options.Now}
+		if err := writeFetchAttempt(attemptPath(repo, retireAttemptFile), attempt); err != nil {
+			return result, err
+		}
+	}
+	if upstream != "" {
+		if result.Backfill, err = BackfillNotes(repo, upstream); err != nil {
+			return result, err
+		}
+	}
+	retire := result.branchTip != "" && !options.OnBranch
+	if len(result.Backfill.Commits) == 0 && !retire {
+		return result, nil
 	}
 	target := gitcmd.NotesOnRef
 	if options.OnBranch {
 		target = gitcmd.NotesOnBranch
 	}
-	if err := repo.PushNotes(result.Remote, target); err != nil {
-		result.Backfill.Warnings = append(result.Backfill.Warnings,
-			fmt.Sprintf("%v; your next push shares the backfilled notes", err))
+	pushed, err := repo.PushNotes(result.Remote, target)
+	if err != nil {
+		// Without backfilled notes the push only served the cleanup, which
+		// a read-only clone cannot do and need not hear about.
+		if len(result.Backfill.Commits) > 0 {
+			result.Backfill.Warnings = append(result.Backfill.Warnings,
+				fmt.Sprintf("%v; your next push shares the backfilled notes", err))
+		}
 		return result, nil
 	}
 	result.Pushed = true
+	if retire {
+		retireNotesBranch(repo, result.Remote, result.branchTip, pushed)
+	}
 	return result, nil
+}
+
+// retireNotesBranch deletes the notes branch after its notes reached the
+// notes ref, so that a forge stops listing it. pushed is the commit that the
+// notes ref received. It lacks tip when another notes command in this clone
+// replaced the fetched ref before the merge, and the branch then stays. The
+// delete passes only while the branch still points to tip, so notes that
+// another clone pushed since then stay too. A refusal needs no report: the
+// branch moved, is gone already, or must not be deleted, and its notes are
+// safe in each case.
+func retireNotesBranch(repo *gitcmd.Repo, remote, tip, pushed string) {
+	if contained, err := repo.IsAncestor(tip, pushed); err != nil || !contained {
+		return
+	}
+	_ = repo.DeleteNotesBranch(remote, tip)
+}
+
+// newBranchTip returns the notes branch tip that the user's own fetch left in
+// the remote-tracking ref, or "" when there is none or its attempts are used
+// up. It needs no network, so a remote without the branch costs nothing.
+func newBranchTip(repo *gitcmd.Repo, remote string, now time.Time) (string, error) {
+	name := strings.TrimPrefix(gitcmd.NotesOnBranch.Ref(), "refs/heads/")
+	tip, found, err := repo.RefValue("refs/remotes/" + remote + "/" + name)
+	if err != nil || !found {
+		return "", err
+	}
+	reason, err := allowAttempt(attemptPath(repo, retireAttemptFile), tip, now)
+	if err != nil || reason != "" {
+		return "", err
+	}
+	return tip, nil
 }
 
 // fetchEveryNotes fetches and merges the notes from each place the remote
@@ -126,6 +201,12 @@ func fetchEveryNotes(repo *gitcmd.Repo, result *FetchNotesResult) error {
 			return err
 		}
 		found = true
+		if source == gitcmd.NotesOnBranch {
+			// The merge removes the ref that holds the fetched tip.
+			if result.branchTip, _, err = repo.RefValue(gitcmd.RemoteNotesRef); err != nil {
+				return err
+			}
+		}
 		merge, err := MergeRemoteNotes(repo)
 		result.Merge.FastForwarded = result.Merge.FastForwarded || merge.FastForwarded
 		result.Merge.Merged = result.Merge.Merged || merge.Merged
@@ -158,7 +239,16 @@ func fetchNeeded(repo *gitcmd.Repo, upstream string, tracked bool, now time.Time
 	if _, found, err := repo.ReadNote(upstream); err != nil || found {
 		return "upstream already has a note", err
 	}
-	path := filepath.Join(repo.CommonDir, "attributed", fetchAttemptFile)
+	return allowAttempt(attemptPath(repo, fetchAttemptFile), upstream, now)
+}
+
+func attemptPath(repo *gitcmd.Repo, name string) string {
+	return filepath.Join(repo.CommonDir, "attributed", name)
+}
+
+// allowAttempt returns why commit gets no further fetch, or "" after
+// recording the attempt it allows in the file at path.
+func allowAttempt(path, commit string, now time.Time) (string, error) {
 	var attempt fetchAttempt
 	if data, err := os.ReadFile(path); err == nil {
 		// A damaged record only resets the retry count.
@@ -166,8 +256,8 @@ func fetchNeeded(repo *gitcmd.Repo, upstream string, tracked bool, now time.Time
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return "", fmt.Errorf("read %s: %w", path, err)
 	}
-	if attempt.Commit != upstream {
-		attempt = fetchAttempt{Commit: upstream}
+	if attempt.Commit != commit {
+		attempt = fetchAttempt{Commit: commit}
 	} else if attempt.Attempts >= fetchMaxAttempts {
 		return "upstream note still missing after retries", nil
 	} else if now.Sub(attempt.Last) < fetchRetryAfter {

@@ -2,6 +2,7 @@ package provenance
 
 import (
 	"errors"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -181,7 +182,7 @@ func TestFetchNotesReadsTheNotesBranch(t *testing.T) {
 		onBranch       bool
 		pushed, stayed string
 	}{
-		"clone that shares the ref":    {pushed: attributionNotesRef, stayed: branch},
+		"clone that shares the ref":    {pushed: attributionNotesRef},
 		"clone that shares the branch": {onBranch: true, pushed: branch, stayed: attributionNotesRef},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -191,7 +192,10 @@ func TestFetchNotesReadsTheNotesBranch(t *testing.T) {
 			squash, file := squashMergedFeature(t, author)
 			git(t, author, "push", "-q", "origin", attributionNotesRef+":"+branch, "+"+before+":"+attributionNotesRef)
 			remote := strings.TrimSpace(git(t, clone, "remote", "get-url", "origin"))
-			stayed := git(t, remote, "rev-parse", test.stayed)
+			stayed := ""
+			if test.stayed != "" {
+				stayed = git(t, remote, "rev-parse", test.stayed)
+			}
 			git(t, clone, "pull", "-q", "--ff-only")
 
 			result, err := FetchNotes(repo, FetchNotesOptions{IfMissing: true, OnBranch: test.onBranch, Now: time.Now()})
@@ -210,11 +214,124 @@ func TestFetchNotesReadsTheNotesBranch(t *testing.T) {
 			if got, want := git(t, remote, "rev-parse", test.pushed), git(t, clone, "rev-parse", attributionNotesRef); got != want {
 				t.Fatalf("remote %s = %q, want %q", test.pushed, got, want)
 			}
-			if got := git(t, remote, "rev-parse", test.stayed); got != stayed {
+			if test.stayed == "" {
+				if got := git(t, remote, "for-each-ref", branch); got != "" {
+					t.Fatalf("remote still has the notes branch: %q", got)
+				}
+			} else if got := git(t, remote, "rev-parse", test.stayed); got != stayed {
 				t.Fatalf("remote %s moved to %q", test.stayed, got)
 			}
 		})
 	}
+}
+
+// branchedNotes puts a second note on the notes branch only, and lets clone
+// see that branch the way a pull does while its upstream already has a note.
+func branchedNotes(t *testing.T, author, clone string) (remote, tip string) {
+	t.Helper()
+	head := strings.TrimSpace(git(t, author, "rev-parse", "HEAD"))
+	other := strings.TrimSpace(git(t, author, "commit-tree", head+"^{tree}", "-p", head, "-m", "cloud"))
+	git(t, author, "notes", "--ref="+attributionNotesRef, "add", "-m", "cloud note", other)
+	git(t, author, "push", "-q", "origin", attributionNotesRef+":"+gitcmd.NotesOnBranch.Ref())
+	git(t, clone, "fetch", "-q", "origin")
+	return strings.TrimSpace(git(t, clone, "remote", "get-url", "origin")),
+		strings.TrimSpace(git(t, author, "rev-parse", attributionNotesRef))
+}
+
+func TestFetchNotesRetiresTheNotesBranch(t *testing.T) {
+	t.Parallel()
+	branch := gitcmd.NotesOnBranch.Ref()
+	t.Run("after its notes reached the notes ref", func(t *testing.T) {
+		t.Parallel()
+		author, clone, repo := pulledClone(t)
+		remote, tip := branchedNotes(t, author, clone)
+		result, err := FetchNotes(repo, FetchNotesOptions{IfMissing: true, Now: time.Now()})
+		if err != nil || !result.Pushed || result.Merge.Added != 1 || len(result.Backfill.Commits) != 0 {
+			t.Fatalf("FetchNotes() = %+v, %v", result, err)
+		}
+		git(t, remote, "merge-base", "--is-ancestor", tip, attributionNotesRef)
+		if got := git(t, remote, "for-each-ref", branch); got != "" {
+			t.Fatalf("remote still has the notes branch: %q", got)
+		}
+	})
+	t.Run("only while the merged notes are its tip", func(t *testing.T) {
+		t.Parallel()
+		author, clone, repo := pulledClone(t)
+		remote, _ := branchedNotes(t, author, clone)
+		git(t, author, "notes", "--ref="+attributionNotesRef, "add", "-f", "-m", "raced note", "HEAD^{tree}")
+		raced := strings.TrimSpace(git(t, author, "rev-parse", attributionNotesRef))
+		git(t, author, "push", "-q", "origin", attributionNotesRef+":refs/heads/raced-objects")
+		// The raced push lands with the notes push, before the delete
+		// connects, so only the lease can tell that the branch moved.
+		hook := "#!/bin/sh\nunset GIT_QUARANTINE_PATH\nread -r _ new ref\n" +
+			"[ \"$ref\" != " + attributionNotesRef + " ] || git update-ref " + branch + " " + raced + "\n"
+		if err := os.WriteFile(filepath.Join(remote, "hooks", "pre-receive"), []byte(hook), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		result, err := FetchNotes(repo, FetchNotesOptions{IfMissing: true, Now: time.Now()})
+		if err != nil || !result.Pushed {
+			t.Fatalf("FetchNotes() = %+v, %v", result, err)
+		}
+		if got := strings.TrimSpace(git(t, remote, "rev-parse", branch)); got != raced {
+			t.Fatalf("notes branch = %q, want the raced push %q", got, raced)
+		}
+	})
+	t.Run("not when the pushed notes lack its tip", func(t *testing.T) {
+		t.Parallel()
+		author, clone, repo := pulledClone(t)
+		remote, tip := branchedNotes(t, author, clone)
+		// Another notes command replaced the fetched ref, so this one
+		// merged and pushed notes without the branch's.
+		pushed, err := repo.PushNotes("origin", gitcmd.NotesOnRef)
+		if err != nil {
+			t.Fatal(err)
+		}
+		retireNotesBranch(repo, "origin", tip, pushed)
+		if got := strings.TrimSpace(git(t, remote, "rev-parse", branch)); got != tip {
+			t.Fatalf("notes branch = %q, want %q", got, tip)
+		}
+	})
+	t.Run("not when the remote refuses the notes ref", func(t *testing.T) {
+		t.Parallel()
+		author, clone, repo := pulledClone(t)
+		remote, tip := branchedNotes(t, author, clone)
+		hook := "#!/bin/sh\ncase $1 in refs/notes/*) exit 1 ;; esac\n"
+		if err := os.WriteFile(filepath.Join(remote, "hooks", "update"), []byte(hook), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		result, err := FetchNotes(repo, FetchNotesOptions{IfMissing: true, Now: time.Now()})
+		if err != nil || result.Pushed || len(result.Backfill.Warnings) != 0 {
+			t.Fatalf("FetchNotes() = %+v, %v", result, err)
+		}
+		if got := strings.TrimSpace(git(t, remote, "rev-parse", branch)); got != tip {
+			t.Fatalf("notes branch = %q, want %q", got, tip)
+		}
+	})
+	t.Run("not from a clone that shares the branch", func(t *testing.T) {
+		t.Parallel()
+		author, clone, repo := pulledClone(t)
+		remote, tip := branchedNotes(t, author, clone)
+		result, err := FetchNotes(repo, FetchNotesOptions{IfMissing: true, OnBranch: true, Now: time.Now()})
+		if err != nil || result.Skipped != "upstream already has a note" {
+			t.Fatalf("FetchNotes() = %+v, %v", result, err)
+		}
+		if got := strings.TrimSpace(git(t, remote, "rev-parse", branch)); got != tip {
+			t.Fatalf("notes branch = %q, want %q", got, tip)
+		}
+	})
+	t.Run("once when another clone deleted it", func(t *testing.T) {
+		t.Parallel()
+		author, clone, repo := pulledClone(t)
+		remote, _ := branchedNotes(t, author, clone)
+		git(t, remote, "update-ref", "-d", branch)
+		now := time.Now()
+		if result, err := FetchNotes(repo, FetchNotesOptions{IfMissing: true, Now: now}); err != nil || result.Skipped != "" || result.Pushed {
+			t.Fatalf("first FetchNotes() = %+v, %v", result, err)
+		}
+		if result, err := FetchNotes(repo, FetchNotesOptions{IfMissing: true, Now: now.Add(time.Hour)}); err != nil || result.Skipped == "" {
+			t.Fatalf("second FetchNotes() = %+v, %v", result, err)
+		}
+	})
 }
 
 // A remote may hold notes only on the branch, before any other clone shared

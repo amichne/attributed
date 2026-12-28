@@ -44,7 +44,7 @@ func PushNotes(repo *gitcmd.Repo, options PushNotesOptions) (FetchNotesResult, e
 		if err != nil && !errors.Is(err, gitcmd.ErrNoRemoteNotes) {
 			return result, err
 		}
-		err = repo.PushNotes(options.Remote, options.Target)
+		_, err = repo.PushNotes(options.Remote, options.Target)
 		result.Pushed = err == nil
 		if !errors.Is(err, gitcmd.ErrNotesMoved) || attempt == pushMaxAttempts {
 			return result, err

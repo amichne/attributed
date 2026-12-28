@@ -26,7 +26,11 @@ const fetchNotesUsage = "Usage: git-attributed fetch-notes [--remote NAME] [--if
 	"merge commit GitHub made, which runs no hooks, --if-missing writes the\n" +
 	"notes that the pull request's notes resolve exactly and pushes them to\n" +
 	"the remote. A commit with a file that does not resolve gets no note.\n" +
-	"--notes-branch pushes them to the git-attributed/notes branch."
+	"--notes-branch pushes them to the git-attributed/notes branch.\n\n" +
+	"--if-missing also fetches when your own fetch brought a new commit of\n" +
+	"that branch. Without --notes-branch it then pushes the merged notes to\n" +
+	"refs/notes/attributed and deletes the branch, unless another clone\n" +
+	"pushed to it in between."
 
 func runFetchNotes(env *Env, command *command, args []string) (int, error) {
 	flags := flag.NewFlagSet(command.name, flag.ContinueOnError)
